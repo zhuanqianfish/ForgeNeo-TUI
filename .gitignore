@@ -4,3 +4,4 @@ configs/*
 .env
 __pycache__/
 *.pyc
+style.json
