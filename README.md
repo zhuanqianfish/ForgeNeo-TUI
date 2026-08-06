@@ -1,25 +1,27 @@
-# ForgeUI Neo TUI — Text-to-Image Terminal Client
+# ForgeUI Neo TUI — Text-to-Image / Image-to-Image Terminal Client
 
 A modern terminal (TUI) client for **Forge WebUI / SD WebUI (A1111-compatible API)** focused on the **ForgeUI Neo** model stack (Anima / Qwen and other `forge_additional_modules` families).
 
-Write prompts, pick a checkpoint, stack LoRAs, tune sampler settings, and fire off image generations — all from the terminal, no browser needed.
+Write prompts, pick a checkpoint, stack LoRAs, tune sampler settings, or transform an input image — all from the terminal, no browser needed.
 
 ---
 
 ## Features
 
+- **Dual-mode tabbed UI** — Text-to-Image and Image-to-Image in one app
 - **Full parameter control from the terminal** — no code edits required
-- **Model selection** — Checkpoint / Text Encoder / VAE side-by-side on one row
-- **Dynamic data loading** — checkpoints, LoRAs, samplers, schedulers, and ADetailer models are fetched from the API at startup
-- **Positive / negative prompts** — multi-line editors (6 / 3 rows by default)
-- **LoRA stacking** — enable any number of LoRAs with per-item weights; the selected LoRA list stays visible (in a subdued style) even when the LoRA panel is collapsed
-- **Complete generation settings** — Steps, CFG, distilled CFG (Anima), sigma Shift, Seed, resolution presets, Batch Count / Batch Size, Width / Height, Sampler, Schedule Type
-- **High-resolution fix (HR Fix)** — upscaler, scale factor, and denoising strength
-- **ADetailer plugin integration** — one-click face/hand restoration with model pickers
+- **Model selection** — Checkpoint / Text Encoder / VAE (side-by-side on one row)
+- **Dynamic data loading** — checkpoints, LoRAs, samplers, schedulers, ADetailer models fetched from the API at startup
+- **Multi-line prompts** — positive / negative prompt editors (6 / 3 rows)
+- **LoRA stacking** — enable any number of LoRAs with per-item weights; a subdued summary line keeps the selected LoRAs visible even when the panel is collapsed
+- **Image-to-Image** — input image, denoising-strength bar, mask preview, model/VAE selection
+- **Output image preview** — click any preview to view it full-screen, with a close button (Esc / `q` / button)
+- **Internationalization (i18n)** — Chinese by default; automatically switches to English on non-Chinese systems; override via `.env`
+- **`.env` startup config** — language, WebUI URL, output directory
+- **Smart file picker** — uses the system-native OpenFileDialog when a GUI session is available, otherwise falls back to a TUI picker
 - **Configuration presets** — save/load named presets as `configs/*.json` from the UI
-- **Last-run memory** — your parameters are automatically saved to `configs/last_run.json` on exit and after every generation, then restored the next time the app starts
-- **Live progress** — real-time progress bar, step counter and ETA
-- **Colorful, keyboard-driven UI** — collapsible sections, high-contrast dark theme
+- **Last-run memory** — parameters are automatically saved and restored on the next launch
+- **Live progress** — real-time progress bar, step counter, and ETA
 
 ---
 
@@ -30,12 +32,14 @@ Write prompts, pick a checkpoint, stack LoRAs, tune sampler settings, and fire o
 | Python | 3.10+ | tested on 3.11 |
 | textual | >= 8.2.0 | TUI framework |
 | httpx | >= 0.24.0 | async HTTP client |
-| Pillow | >= 10.0.0 | image saving |
+| Pillow | >= 10.0.0 | image handling |
 
 A running **Forge WebUI** (or any A1111-compatible backend) with:
 
 - API enabled (`--api` flag)
 - The **ADetailer** extension installed (optional; enables face/hand restoration)
+
+Optional: `textual-fspicker` for the TUI fallback file picker (only needed when no GUI session is available).
 
 ---
 
@@ -46,9 +50,26 @@ A running **Forge WebUI** (or any A1111-compatible backend) with:
 python -m venv .venv
 # Windows: .venv\Scripts\activate      Linux/macOS: source .venv/bin/activate
 
-# 2. install dependencies
-pip install -r requirements.txt
+# 2. install dependencies (also done automatically by the launcher scripts on first run)
+python install.py
+
+# 3. (optional) copy .env.example to .env and adjust
+copy .env.example .env        # Windows
+# cp .env.example .env        # Linux/macOS
 ```
+
+> **First-launch dependency check:** `install.py` verifies that every package in
+> `requirements.txt` is installed correctly and installs anything missing. The
+> check runs only once (the result is cached in `configs/.deps_checked`, keyed by
+> the requirements fingerprint). To force a re-check, run `python install.py --force`.
+
+### Launcher scripts
+
+| Script | Platform | Behavior |
+|---|---|---|
+| `run.bat` | Windows (cmd) | checks dependencies once, then starts `TUI.py` |
+| `run.ps1` | Windows (PowerShell) | checks dependencies once, then starts `TUI.py` |
+| `run.sh` | Linux / macOS | checks dependencies once, then starts `TUI.py` (`chmod +x run.sh` first) |
 
 ---
 
@@ -57,21 +78,16 @@ pip install -r requirements.txt
 Start Forge WebUI with the API enabled so the client can reach it at `http://127.0.0.1:7860`:
 
 ```bash
-# Windows (webui-user.bat) — set in webui-user.bat or launch args:
+# Windows (webui-user.bat)
 set COMMANDLINE_ARGS=--api
 ```
 
 The client uses the following endpoints (all under `http://127.0.0.1:7860`):
 
-- `/sdapi/v1/options` — current options & default presets
-- `/sdapi/v1/sd-models` — checkpoints
-- `/sdapi/v1/sd-modules` — text encoders & VAEs
-- `/sdapi/v1/loras` — LoRA list
-- `/sdapi/v1/samplers` , `/sdapi/v1/schedulers` — sampler / schedule lists
-- `/sdapi/v1/refresh-checkpoints` , `/sdapi/v1/refresh-loras` — force a refresh on startup
-- `/sdapi/v1/txt2img` — image generation
-- `/sdapi/v1/progress` — live generation progress
-- `/adetailer/v1/ad_model` — ADetailer models (requires the ADetailer extension)
+- `/sdapi/v1/options`, `/sdapi/v1/sd-models`, `/sdapi/v1/sd-modules`, `/sdapi/v1/loras`
+- `/sdapi/v1/samplers`, `/sdapi/v1/schedulers`, `/sdapi/v1/refresh-checkpoints`, `/sdapi/v1/refresh-loras`
+- `/sdapi/v1/txt2img`, `/sdapi/v1/img2img`, `/sdapi/v1/progress`
+- `/adetailer/v1/ad_model` (requires the ADetailer extension)
 
 > **Note:** all HTTP clients use `trust_env=False`, so localhost traffic is never routed through a system proxy.
 
@@ -80,49 +96,36 @@ The client uses the following endpoints (all under `http://127.0.0.1:7860`):
 ## Quick Start
 
 ```bash
-python t2i.py
+python TUI.py        # main program: Text-to-Image + Image-to-Image tabs
+python t2i.py        # standalone Text-to-Image
+python i2i.py        # standalone Image-to-Image
+
+# or simply use a launcher (also runs the first-run dependency check):
+#   Windows:  run.bat  (or  run.ps1)
+#   Linux/macOS: ./run.sh
 ```
 
-On startup the client:
+On startup the client connects to the API, loads models / LoRAs / samplers, restores your last-run parameters, and focuses the prompt editor.
 
-1. Connects to the API and loads models, encoders, VAEs, LoRAs, samplers, schedulers and ADetailer models
-2. Restores your **last-run parameters** from `configs/last_run.json` (or falls back to the default preset)
-3. Focuses the positive-prompt editor so you can start typing immediately
-
-Type a prompt, tweak the settings, then press **`Ctrl+G`** to generate. Images are saved to the `outputs/` directory, each with a sidecar `*_params.json` describing the exact parameters used.
+Type a prompt and press **`Ctrl+G`** to generate. Images are saved to the `outputs/` directory, each with a sidecar `*_params.json` describing the exact parameters used. Click any preview to view it full-screen.
 
 ---
 
 ## UI Overview
 
 ```
-┌─ Left panel (parameters) ────────────────┐  ┌─ Right panel (output) ──────────┐
-│ ╭─ Main group ─────────────────────────╮ │  │ [ 生成图片 (Ctrl+G) ]             │
-│ │ Model selection (Checkpoint/TE/VAE)  │ │  │ Status line                      │
-│ │ Positive prompt (6 rows)             │ │  │ Config presets + Save            │
-│ │ Negative prompt (3 rows)             │ │  │ Progress bar + ETA               │
-│ │ Generation params (sampler/steps/…)  │ │  │ Output log                       │
-│ │ HR Fix                               │ │  └─────────────────────────────────┘
-│ ╰──────────────────────────────────────╯ │
-│ ╭─ LoRA ───────────────────────────────╮ │
-│ │ [LoRA checkboxes + weights]          │ │
-│ ╰──────────────────────────────────────╯ │
-│ Selected LoRA summary (visible when     │
-│ the LoRA panel is collapsed)            │
-│ ╭─ ADetailer ─────────────────────────╮ │
-│ │ Face / hand restoration             │ │
-│ ╰──────────────────────────────────────╯ │
-└──────────────────────────────────────────┘
-┌─ Bottom bar ────────────────────────────────────────────────────────────────┐
-│ [ 刷新模型 (Ctrl+R) ] [ 保存配置 (Ctrl+S) ] [ 退出 (Ctrl+Q) ]                │
-└──────────────────────────────────────────────────────────────────────────────┘
+┌─ Tabs: [Text-to-Image] [Image-to-Image] ────────────────────────────────┐
+│ ╭─ T2I tab ────────────────────────╮  ╭─ I2I tab ───────────────────────╮ │
+│ │ Model (Checkpoint/TE/VAE)        │  │ Positive / Negative prompt      │ │
+│ │ Positive / Negative prompt       │  │ Sampler / Steps / CFG / Seed    │ │
+│ │ Generation settings + HR Fix     │  │ Denoising strength bar          │ │
+│ │ LoRA / ADetailer                 │  │ Model / VAE                     │ │
+│ │ [Input Image] [Mask Preview]     │  │ [Pick] [Clear] [Random] [Gen]   │ │
+│ ╰──────────────────────────────────╯  │ Output preview + log            │ │
+│                                       ╰──────────────────────────────────╯ │
+│ Output preview (click → full-screen with close) / progress / log           │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
-
-The left panel is split into three sections:
-
-1. **Main group** — model selection, positive prompt, negative prompt, and generation parameters (including HR Fix) in a single bordered group
-2. **LoRA** — collapsible list of checkboxes with weight inputs; a summary line below keeps the selected LoRAs visible even when collapsed
-3. **ADetailer** — collapsible face/hand restoration controls
 
 ---
 
@@ -130,12 +133,31 @@ The left panel is split into three sections:
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+G` | Generate image |
-| `Ctrl+R` | Refresh model / LoRA data from the API |
-| `Ctrl+S` | Save current parameters as a config preset |
+| `Ctrl+G` | Generate (active tab) |
+| `Ctrl+R` | Refresh model data from the API |
+| `Ctrl+S` | Save current parameters as a config preset (T2I) |
+| `Ctrl+P` | Open the command palette |
 | `Ctrl+Q` | Quit (parameters are saved automatically) |
+| `Esc` / `q` / close button | Close the full-screen image view |
 
-The footer also mirrors these bindings (`^g`, `^r`, `^s`, `^q`).
+The footer mirrors these bindings (`^g`, `^r`, `^s`, `^p`, `^q`).
+
+---
+
+## Internationalization
+
+- **Default: Chinese**
+- **Auto-switch:** the UI switches to English only when the system is clearly non-Chinese
+  (Windows uses the system UI language; other platforms use the `LANG` locale)
+- **Override via `.env`:** set `LANG=zh` or `LANG=en` (any value starting with `zh` → Chinese, anything else → English)
+
+### `.env` options
+
+| Key | Default | Description |
+|---|---|---|
+| `LANG` | *(auto)* | `zh` or `en` |
+| `SD_WEBUI_URL` | `http://127.0.0.1:7860` | WebUI API base URL |
+| `OUTPUT_DIR` | `outputs` | Output directory |
 
 ---
 
@@ -145,49 +167,11 @@ All presets live in `configs/` as JSON files:
 
 | File | Purpose |
 |---|---|
-| `t2i_config.json` | Default preset loaded when no last-run data exists |
-| `t2i_config_default.json` | Shipped default configuration (starting point) |
-| `last_run.json` | **Auto-generated.** Your parameters are written here on exit and after each generation, and restored on the next launch |
-| `<name>.json` | Named presets you create via the **Save** button in the UI |
-
-### Managing presets
-
-- **Save** — enter a name in the *"新配置名"* field (or leave it blank to overwrite the selected preset) and press the **Save** button / `Ctrl+S`
-- **Load** — pick a file from the *配置预设* dropdown; the UI loads it immediately
-- All scalar parameters, prompts, model choices, HR-Fix settings, ADetailer settings and enabled LoRAs (with weights) are captured
-
----
-
-## Generation Parameters
-
-| Parameter | Description |
-|---|---|
-| Steps | sampling steps |
-| CFG | classifier-free guidance scale |
-| Distilled CFG | distilled CFG scale for Anima-family models |
-| Shift (sigma) | sigma shift for the sampler |
-| Seed | `-1` for random |
-| Resolution | one-click presets (1:1, 2:3, 3:2, …) or custom Width/Height |
-| Batch Count / Batch Size | number of batches / images per batch |
-| Sampler / Schedule Type | loaded dynamically from the API |
-| CLIP skip | number of last CLIP layers to skip |
-| HR Fix | enable hires-fix, scale, upscaler, denoising strength |
-| LoRA | unlimited LoRA stacking with individual weights |
-| ADetailer | face / hand restoration with model selection |
-
----
-
-## Output Files
-
-Generated images are written to `outputs/`:
-
-```
-outputs/
-├── 20260805_231207_seed2352149704_1.png          # generated image
-└── 20260805_231207_seed2352149704_1_params.json  # exact parameters used
-```
-
-The sidecar JSON records the prompt, negative prompt, model, sampler, scheduler, seed, dimensions, batch settings, and the `override_settings` / `alwayson_scripts` payload — enough to reproduce the image exactly.
+| `t2i_config.json` | T2I default preset |
+| `t2i_config_default.json` | Shipped default configuration |
+| `last_run.json` | Auto-generated T2I last-run memory |
+| `i2i_last_run.json` | Auto-generated I2I last-run memory |
+| `<name>.json` | Named presets you create via the **Save** button |
 
 ---
 
@@ -195,12 +179,14 @@ The sidecar JSON records the prompt, negative prompt, model, sampler, scheduler,
 
 ```
 摸鱼ForgeNeo-TUI/
-├── t2i.py                       # single-file application
+├── TUI.py                       # main program: tabs + shared infrastructure
+├── t2i.py                       # Text-to-Image module (pane + standalone app)
+├── i2i.py                       # Image-to-Image module (pane + standalone app)
+├── install.py                   # dependency check/install (first-run, cached)
+├── run.bat / run.ps1 / run.sh   # launcher scripts
 ├── requirements.txt             # Python dependencies
+├── .env.example                 # sample startup configuration
 ├── configs/                     # configuration presets
-│   ├── t2i_config_default.json  # shipped default config
-│   ├── t2i_config.json          # working default config
-│   └── last_run.json            # auto-generated (last-run memory)
 └── outputs/                     # generated images + params (git-ignored)
 ```
 
@@ -208,25 +194,24 @@ The sidecar JSON records the prompt, negative prompt, model, sampler, scheduler,
 
 ## Troubleshooting
 
-### "API 加载失败" / status shows a connection error
+### "API load failed" / connection error
 
-1. Make sure Forge WebUI is running **with `--api`**
-2. Confirm the client is pointing at the right address (`SD_WEBUI_URL` in `t2i.py`, default `http://127.0.0.1:7860`)
-3. If you have a **system proxy** configured, note that this client deliberately bypasses proxies for localhost (`trust_env=False`) — a proxy should never be used to reach `127.0.0.1`
+1. Confirm Forge WebUI is running **with `--api`**
+2. Check the address (`SD_WEBUI_URL` in `.env` or `TUI.py`, default `http://127.0.0.1:7860`)
+3. Localhost traffic deliberately bypasses the system proxy (`trust_env=False`)
 
 ### Model list is empty
 
-- Hit `Ctrl+R` to re-fetch checkpoints / LoRAs
-- Check the Forge WebUI log for errors during the `/sdapi/v1/refresh-*` calls
+- Press `Ctrl+R` to re-fetch checkpoints / LoRAs
+- Check the Forge WebUI log for errors during `/sdapi/v1/refresh-*`
 
-### "请求超时" (request timeout) during generation
+### "Stack-based buffer overflow" crash on startup (VS Code terminal)
 
-- Very large resolutions, high steps, or slow hardware can exceed the 20-minute client timeout — reduce the workload
-- The timeout is configurable in `t2i.py` (`timeout=1200` in `_run_generation`)
+- The app auto-detects VS Code's integrated terminal (ConPTY) and disables the Kitty keyboard protocol sequence that can trigger native crashes there. Other terminals are unaffected.
 
-### Terminal too small / layout crowded
+### File picker doesn't open
 
-- The UI needs roughly **95 columns × 28 rows** for a comfortable two-panel layout; maximize the terminal window
+- A GUI session is required for the native dialog. Install `textual-fspicker` for a TUI fallback, or type the image path directly into the input if available.
 
 ---
 

@@ -1,30 +1,10 @@
 #!/usr/bin/env python
 """
-SD WebUI 文生图 TUI — ForgeUI Neo 专用版
-==========================================
-支持 Anima / Qwen 系模型 (text_encoder + VAE 通过 forge_additional_modules 加载)
+ForgeUI Neo TUI — 文生图模块 (Text-to-Image)
+============================================
+被主程序 TUI.py 作为 Tab 嵌入, 也可独立运行 (python t2i.py).
 
-布局参考 ForgeUI Neo (左侧自上而下, 与 Web 端一致):
-  主参数组(模型选择 → 正向/负面提示词 → 生成参数/高清修复) → LoRA → ADetailer
-  右侧: 生成按钮 + 配置预设 + 生成进度 + 输出日志
-
-功能:
-  • 交互式修改全部生成参数 (无需改代码)
-  • Checkpoint / Text Encoder / VAE / LoRA 选择
-  • 采样器、Schedule Type 从 API 动态加载
-  • Shift (sigma_shift) / CFG / 蒸馏CFG / Seed / Batch Count / Batch Size
-  • 分辨率预设一键切换
-  • ADetailer 局部修复 (自动修脸 / 修手 / 模型选择)
-  • 配置预设: configs/*.json 下拉选择 + 保存, 默认 t2i_config.json
-  • 自动记忆上次运行参数 (configs/last_run.json), 重启后自动恢复
-  • 实时生成进度条 + 步骤/ETA 显示
-  • 快捷键: Ctrl+G 生成 | Ctrl+R 刷新 | Ctrl+S 保存 | Ctrl+Q 退出
-
-用法:
-    python t2i.py
-
-依赖:
-    pip install textual httpx pillow
+共享基础设施 (国际化 / API 客户端 / 图片预览 / 剪贴板等) 位于 TUI.py。
 """
 
 from __future__ import annotations
@@ -61,358 +41,275 @@ from textual.widgets import (
     TextArea,
 )
 
-# ════════════════════════════════════════════════════════════
-# 配置
-# ════════════════════════════════════════════════════════════
-
-SD_WEBUI_URL = "http://127.0.0.1:7860"
-API_BASE = f"{SD_WEBUI_URL}/sdapi/v1"
-OUTPUT_DIR = "outputs"
-CONFIG_DIR = "configs"
-DEFAULT_CONFIG = "t2i_config.json"
-# 记住上次运行参数: 退出/生成后写入, 下次启动时自动恢复
-LAST_CONFIG = "last_run.json"
-
-DEFAULT_PROMPT = (
-    "a beautiful girl walking in a garden, cherry blossoms, "
-    "spring, soft lighting, photorealistic, 8k, highly detailed"
+from TUI import (
+    AD_DEFAULTS,
+    AD_FACE_DEFAULT,
+    AD_HAND_DEFAULT,
+    APP_CSS,
+    API_BASE,
+    CONFIG_DIR,
+    DEFAULT_CONFIG,
+    DEFAULT_NEG_PROMPT,
+    DEFAULT_PROMPT,
+    FALLBACK_SAMPLERS,
+    FALLBACK_SCHEDULERS,
+    ImagePreview,
+    LAST_CONFIG,
+    OUTPUT_DIR,
+    RESOLUTIONS,
+    SDClient,
+    SD_WEBUI_URL,
+    _ClipboardMixin,
+    _pick_driver_class,
+    tr,
+    trf,
 )
-DEFAULT_NEG_PROMPT = (
-    "ugly, blurry, low quality, deformed, bad anatomy, "
-    "disfigured, watermark, text"
-)
 
-# 若 API 获取失败时的兜底列表
-FALLBACK_SAMPLERS = ["ER SDE", "DPM++ 2M", "Euler a", "Euler", "LCM", "DDIM", "UniPC"]
-FALLBACK_SCHEDULERS = ["beta", "automatic", "karras", "normal", "exponential", "turbo"]
+# ════════════════════════════════════════════════════════════
+# 文生图面板 CSS (作用域限定在 #t2i-pane 内, 与图生图共存不冲突)
+# ════════════════════════════════════════════════════════════
 
-# ADetailer 默认参数 (内部使用, 不在界面展开)
-AD_DEFAULTS = {
-    "ad_confidence": 0.3,
-    "ad_mask_k_largest": 0,
-    "ad_steps": 20,
-    "ad_cfg_scale": 4.0,
-    "ad_denoising_strength": 0.35,
-    "ad_inpaint_only_masked": True,
-    "ad_inpaint_only_masked_padding": 32,
+T2I_CSS = """
+#t2i-pane {
+    height: 1fr;
+    width: 100%;
 }
-AD_FACE_DEFAULT = "face_yolov8n.pt"
-AD_HAND_DEFAULT = "hand_yolov8n.pt"
 
-# 分辨率预设: (显示名, (宽, 高)); (0,0) 表示自定义
-RESOLUTIONS: list[tuple[str, tuple[int, int]]] = [
-    ("1024 x 1024  (1:1)", (1024, 1024)),
-    ("832 x 1216   (竖版 2:3)", (832, 1216)),
-    ("1216 x 832   (横版 3:2)", (1216, 832)),
-    ("768 x 768    (1:1)", (768, 768)),
-    ("512 x 512    (1:1)", (512, 512)),
-    ("自定义", (0, 0)),
-]
+#t2i-pane #main-layout {
+    height: 1fr;
+}
+
+/* ── 左: 参数面板 ── */
+#t2i-pane #param-panel {
+    width: 55%;
+    height: 100%;
+    border: solid #1e293b;
+    padding: 0 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-size: 1 1;
+    scrollbar-color: #22d3ee #0f172a;
+}
+
+/* ── 右: 输出面板 ── */
+#t2i-pane #output-panel {
+    width: 45%;
+    height: 100%;
+    border: solid #1e293b;
+    padding: 0 1;
+}
+
+/* ── 主参数组 (模型 + 提示词 + 生成参数 合并分组) ── */
+#t2i-pane #t2i-group {
+    border: round #22d3ee 45%;
+    background: #0f1626 60%;
+    padding: 1;
+    margin: 1 0 1 0;
+    height: auto;
+}
+#t2i-pane #t2i-group > Horizontal {
+    height: auto;
+}
+#t2i-pane #prompt {
+    height: 6;
+}
+#t2i-pane #neg-prompt {
+    height: 3;
+}
+
+/* ── 可折叠分区 (LoRA / ADetailer) ── */
+#t2i-pane Collapsible {
+    margin: 0 0 1 0;
+    border: round #334155;
+    background: #0f1626 60%;
+}
+#t2i-pane CollapsibleTitle {
+    color: #e2e8f0;
+    text-style: bold;
+    padding: 0 1;
+    background: #1e293b;
+}
+#t2i-pane CollapsibleTitle:hover {
+    background: #2b3b52;
+}
+#t2i-pane CollapsibleTitle:focus {
+    background: #22d3ee 35%;
+}
+#t2i-pane #sect-lora > CollapsibleTitle { color: #34d399; }
+#t2i-pane #sect-adetailer > CollapsibleTitle { color: #fb923c; }
+#t2i-pane #sect-lora { border: round #34d399 45%; }
+#t2i-pane #sect-adetailer { border: round #fb923c 45%; }
+
+/* ── 模型选择: 三列一行 ── */
+#t2i-pane .model-row {
+    height: auto;
+    margin-bottom: 1;
+}
+#t2i-pane .model-cell {
+    width: 1fr;
+    height: auto;
+}
+#t2i-pane .model-cell .param-label {
+    margin-top: 0;
+}
+#t2i-pane .model-cell Select,
+#t2i-pane .model-cell Input {
+    width: 100%;
+}
+
+/* ── 参数网格 ── */
+#t2i-pane .param-grid {
+    grid-size: 2;
+    grid-gutter: 1 1;
+    height: auto;
+}
+#t2i-pane .param-cell {
+    height: auto;
+}
+#t2i-pane .param-cell Input,
+#t2i-pane .param-cell Select {
+    width: 100%;
+}
+
+/* ── 配置行 / LoRA 行 / HR 行 ── */
+#t2i-pane .config-row {
+    height: auto;
+    margin-bottom: 1;
+}
+#t2i-pane .config-row Input {
+    width: 1fr;
+}
+#t2i-pane .config-row Button {
+    width: 16;
+    margin-left: 1;
+}
+#t2i-pane .lora-row {
+    height: 3;
+    margin-bottom: 0;
+}
+#t2i-pane .lora-row Checkbox {
+    width: 62%;
+    padding: 0 1;
+}
+#t2i-pane .lora-row Input {
+    width: 30%;
+}
+#t2i-pane #lora-summary {
+    height: auto;
+    min-height: 1;
+    color: #64748b;
+    text-style: italic;
+    padding: 0 1;
+    margin: 0 0 1 0;
+    background: #0d1526 60%;
+    border: round #334155;
+}
+#t2i-pane .hr-row {
+    height: auto;
+    margin-bottom: 1;
+}
+#t2i-pane .hr-row Checkbox {
+    width: 40%;
+}
+#t2i-pane .hr-row Input,
+#t2i-pane .hr-row Select {
+    width: 50%;
+}
+
+/* ── 右侧面板 ── */
+#t2i-pane #generate {
+    width: 100%;
+    height: 3;
+    background: #10b981;
+    color: #052e22;
+    text-style: bold;
+    border: round #34d399;
+    margin-top: 1;
+}
+#t2i-pane #generate:hover {
+    background: #34d399;
+}
+#t2i-pane #generate:disabled {
+    background: #1e293b;
+    color: #64748b;
+    border: round #334155;
+}
+#t2i-pane #status-display {
+    height: 1;
+    color: #94a3b8;
+    margin-top: 1;
+}
+#t2i-pane #progress {
+    width: 100%;
+    margin: 1 0 0 0;
+}
+#t2i-pane #eta-display {
+    height: 1;
+    color: #94a3b8;
+    text-style: italic;
+}
+#t2i-pane #t2i-preview {
+    height: 12;
+    margin-top: 1;
+}
+#t2i-pane #output-log {
+    height: 1fr;
+    border: solid #1e293b;
+    background: #0d1526;
+    margin-top: 1;
+    padding: 0 1;
+}
+
+/* ── 底部按钮栏 ── */
+#t2i-pane #button-bar {
+    dock: bottom;
+    height: 4;
+    align: center middle;
+    background: #131c2e;
+    border-top: solid #1e293b;
+}
+#t2i-pane #button-bar > Button {
+    margin: 0 1;
+    min-width: 20;
+    text-style: bold;
+}
+#t2i-pane #refresh {
+    background: #f59e0b;
+    color: #3b2000;
+}
+#t2i-pane #refresh:hover {
+    background: #fbbf24;
+}
+#t2i-pane #save-config-bottom {
+    background: #8b5cf6;
+    color: #1e0a3c;
+}
+#t2i-pane #save-config-bottom:hover {
+    background: #a78bfa;
+}
+#t2i-pane #quit {
+    background: #ef4444;
+    color: #3b0a0a;
+}
+#t2i-pane #quit:hover {
+    background: #f87171;
+}
+"""
+
 
 # ════════════════════════════════════════════════════════════
-# TUI 应用
+# 文生图面板
 # ════════════════════════════════════════════════════════════
 
 
-class T2IApp(App[None]):
-    """ForgeUI Neo 文生图 Textual TUI"""
-
-    TITLE = "SD WebUI 文生图 - ForgeUI Neo"
+class T2IPane(Vertical):
+    """文生图 (txt2img) 面板: 左侧参数 + 右侧输出预览/日志."""
 
     BINDINGS = [
-        Binding("ctrl+g", "generate", "生成", priority=True),
-        Binding("ctrl+r", "refresh", "刷新", priority=True),
-        Binding("ctrl+s", "save_config", "保存", priority=True),
-        Binding("ctrl+q", "quit", "退出", priority=True),
+        Binding("ctrl+g", "generate", "生成"),
+        Binding("ctrl+r", "refresh", "刷新"),
+        Binding("ctrl+s", "save_config", "保存"),
     ]
-
-    # ── 现代撞色配色方案 (深底 + 高对比强调色) ──
-    CSS = """
-    Screen {
-        background: #0b1220;
-    }
-
-    #main-layout {
-        height: 1fr;
-    }
-
-    /* ── 左: 参数面板 ── */
-    #param-panel {
-        width: 55%;
-        height: 100%;
-        border: solid #1e293b;
-        padding: 0 1;
-        overflow-y: auto;
-        overflow-x: hidden;
-        scrollbar-size: 1 1;
-        scrollbar-color: #22d3ee #0f172a;
-    }
-
-    /* ── 右: 输出面板 ── */
-    #output-panel {
-        width: 45%;
-        height: 100%;
-        border: solid #1e293b;
-        padding: 0 1;
-    }
-
-    /* ── 主参数组 (模型选择 + 提示词 + 生成参数, 合并为一个分组) ── */
-    #t2i-group {
-        border: round #22d3ee 45%;
-        background: #0f1626 60%;
-        padding: 1;
-        margin: 1 0 1 0;
-        /* 关键: 默认 Vertical 为 1fr 会被兄弟分区挤压, 必须 auto 按内容自适应 */
-        height: auto;
-    }
-    .sec-label {
-        color: #7dd3fc;
-        text-style: bold;
-        margin-top: 1;
-    }
-    TextArea {
-        border: solid #334155;
-        background: #0d1526;
-        padding: 0 1;
-        color: #e2e8f0;
-    }
-    TextArea:focus {
-        border: solid #22d3ee;
-    }
-    /* 正向提示词默认 6 行, 负面提示词默认 3 行 */
-    #prompt {
-        height: 6;
-    }
-    #neg-prompt {
-        height: 3;
-    }
-
-    /* ── 可折叠分区 (LoRA / ADetailer) ── */
-    Collapsible {
-        margin: 0 0 1 0;
-        border: round #334155;
-        background: #0f1626 60%;
-    }
-    CollapsibleTitle {
-        color: #e2e8f0;
-        text-style: bold;
-        padding: 0 1;
-        background: #1e293b;
-    }
-    CollapsibleTitle:hover {
-        background: #2b3b52;
-    }
-    CollapsibleTitle:focus {
-        background: #22d3ee 35%;
-    }
-    /* 分区撞色标题 */
-    #sect-lora > CollapsibleTitle { color: #34d399; }
-    #sect-adetailer > CollapsibleTitle { color: #fb923c; }
-    #sect-lora { border: round #34d399 45%; }
-    #sect-adetailer { border: round #fb923c 45%; }
-
-    /* ── 主参数组内部: 采样器/调度器一行 (默认 Horizontal 为 1fr 会塌陷, 必须 auto) ── */
-    #t2i-group > Horizontal {
-        height: auto;
-    }
-
-    /* ── 模型选择: 三列一行 ── */
-    .model-row {
-        height: auto;
-        margin-bottom: 1;
-    }
-    .model-cell {
-        width: 1fr;
-        /* 默认 Vertical 高度为 1fr, 在 auto 高度的父级里会撑满,
-           导致整组被拉高; 必须 auto 按内容自适应 */
-        height: auto;
-    }
-    .model-cell .param-label {
-        margin-top: 0;
-    }
-    .model-cell Select,
-    .model-cell Input {
-        width: 100%;
-    }
-
-    .contents-pad {
-        padding: 1;
-    }
-
-    /* ── 参数网格 ── */
-    .param-grid {
-        grid-size: 2;
-        grid-gutter: 1 1;
-        height: auto;
-    }
-    .param-cell {
-        height: auto;
-    }
-    .param-cell Input {
-        width: 100%;
-    }
-    .param-cell Select {
-        width: 100%;
-    }
-    .param-label {
-        color: #94a3b8;
-        margin-top: 1;
-    }
-
-    /* ── 输入控件 ── */
-    Input {
-        border: tall #334155;
-        background: #0d1526;
-        color: #e2e8f0;
-    }
-    Input:focus {
-        border: tall #22d3ee;
-    }
-    Select {
-        margin-bottom: 1;
-        background: #0d1526;
-    }
-
-    /* ── 配置行 ── */
-    .config-row {
-        height: auto;
-        margin-bottom: 1;
-    }
-    .config-row Input {
-        width: 1fr;
-    }
-    .config-row Button {
-        width: 16;
-        margin-left: 1;
-    }
-
-    /* ── LoRA 行 ── */
-    .lora-row {
-        height: 3;
-        margin-bottom: 0;
-    }
-    .lora-row Checkbox {
-        width: 62%;
-        padding: 0 1;
-    }
-    .lora-row Input {
-        width: 30%;
-    }
-
-    /* ── LoRA 已选摘要 (折叠时也常驻显示, 稍小/弱化字体) ── */
-    #lora-summary {
-        height: auto;
-        min-height: 1;
-        color: #64748b;
-        text-style: italic;
-        padding: 0 1;
-        margin: 0 0 1 0;
-        background: #0d1526 60%;
-        border: round #334155;
-    }
-
-    /* ── 高清修复 / ADetailer 行 ── */
-    .hr-row {
-        height: auto;
-        margin-bottom: 1;
-    }
-    .hr-row Checkbox {
-        width: 40%;
-    }
-    .hr-row Input,
-    .hr-row Select {
-        width: 50%;
-    }
-
-    /* ── 右侧面板 ── */
-    .panel-title {
-        color: #94a3b8;
-        text-style: bold;
-        margin-top: 1;
-    }
-    #generate {
-        width: 100%;
-        height: 3;
-        background: #10b981;
-        color: #052e22;
-        text-style: bold;
-        border: round #34d399;
-        margin-top: 1;
-    }
-    #generate:hover {
-        background: #34d399;
-    }
-    #generate:disabled {
-        background: #1e293b;
-        color: #64748b;
-        border: round #334155;
-    }
-    #status-display {
-        height: 1;
-        color: #94a3b8;
-        margin-top: 1;
-    }
-    #progress {
-        width: 100%;
-        margin: 1 0 0 0;
-    }
-    #eta-display {
-        height: 1;
-        color: #94a3b8;
-        text-style: italic;
-    }
-    #output-log {
-        height: 1fr;
-        border: solid #1e293b;
-        background: #0d1526;
-        margin-top: 1;
-        padding: 0 1;
-    }
-
-    /* ── 底部按钮栏 ── */
-    #button-bar {
-        dock: bottom;
-        /* 高度 4: 给按钮标签行留出空间,
-           避免按钮文字被底部 Footer 遮住只剩色块 */
-        height: 4;
-        align: center middle;
-        background: #131c2e;
-        border-top: solid #1e293b;
-    }
-    #button-bar > Button {
-        margin: 0 1;
-        min-width: 20;
-        text-style: bold;
-    }
-    #refresh {
-        background: #f59e0b;
-        color: #3b2000;
-    }
-    #refresh:hover {
-        background: #fbbf24;
-    }
-    #save-config {
-        background: #8b5cf6;
-        color: #1e0a3c;
-    }
-    #save-config:hover {
-        background: #a78bfa;
-    }
-    #save-config-bottom {
-        background: #8b5cf6;
-        color: #1e0a3c;
-    }
-    #save-config-bottom:hover {
-        background: #a78bfa;
-    }
-    #quit {
-        background: #ef4444;
-        color: #3b0a0a;
-    }
-    #quit:hover {
-        background: #f87171;
-    }
-    """
 
     # ── 响应式状态 ──
     generating = reactive(False)
@@ -426,9 +323,9 @@ class T2IApp(App[None]):
     _samplers: list[str] = list(FALLBACK_SAMPLERS)
     _schedulers: list[str] = list(FALLBACK_SCHEDULERS)
     _ad_models: list[str] = []
-    _families: dict[str, str] = {}          # family -> checkpoint basename
-    _preset: str = "sd"                     # 当前 forge_preset
-    _defaults: dict[str, Any] = {}          # 来自 options 的 anima 默认值
+    _families: dict[str, str] = {}
+    _preset: str = "sd"
+    _defaults: dict[str, Any] = {}
     _poll_task: asyncio.Task | None = None
     _gen_task: asyncio.Task | None = None
 
@@ -442,136 +339,105 @@ class T2IApp(App[None]):
     gen_btn: Button
     refresh_btn: Button
 
-    # ═══════════════════════════════════════════════════════
-    # 布局
-    # ═══════════════════════════════════════════════════════
-
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-
         with Horizontal(id="main-layout"):
             # ────── 左: 参数面板 ──────
             with ScrollableContainer(id="param-panel"):
-                # ── 主参数组: 模型选择 + 提示词 + 生成参数 (合并为一个分组) ──
+                # 主参数组: 模型选择 + 提示词 + 生成参数
                 with Vertical(id="t2i-group"):
-                    # ① 模型选择: 三个选择器一行排列
-                    yield Label("模型选择 (Checkpoint / Text Encoder / VAE)", classes="sec-label")
+                    yield Label(tr("模型选择 (Checkpoint / Text Encoder / VAE)"), classes="sec-label")
                     with Horizontal(classes="model-row"):
                         with Vertical(classes="model-cell"):
-                            yield Label("主模型", classes="param-label")
-                            yield Select([("", "加载中...")], id="checkpoint", allow_blank=False)
+                            yield Label(tr("主模型"), classes="param-label")
+                            yield Select([("", tr("加载中..."))], id="checkpoint", allow_blank=False)
                         with Vertical(classes="model-cell"):
                             yield Label("Text Encoder", classes="param-label")
-                            yield Select([("", "不使用 / 默认")], id="text-encoder", allow_blank=False)
+                            yield Select([("", tr("不使用 / 默认"))], id="text-encoder", allow_blank=False)
                         with Vertical(classes="model-cell"):
                             yield Label("VAE", classes="param-label")
-                            yield Select([("", "自动 / 无")], id="vae", allow_blank=False)
+                            yield Select([("", tr("自动 / 无"))], id="vae", allow_blank=False)
                     with Horizontal(classes="model-row"):
                         with Vertical(classes="model-cell"):
-                            yield Label("CLIP skip (跳过末层)", classes="param-label")
+                            yield Label(tr("CLIP skip (跳过末层)"), classes="param-label")
                             yield Input("2", id="clip-skip", type="integer")
 
-                    # ② 正向提示词 (默认 6 行)
-                    yield Label("正向提示词 (Prompt)", classes="sec-label")
+                    yield Label(tr("正向提示词 (Prompt)"), classes="sec-label")
                     yield TextArea(DEFAULT_PROMPT, id="prompt")
 
-                    # ③ 负面提示词 (默认 3 行)
-                    yield Label("负面提示词 (Negative Prompt)", classes="sec-label")
+                    yield Label(tr("负面提示词 (Negative Prompt)"), classes="sec-label")
                     yield TextArea(DEFAULT_NEG_PROMPT, id="neg-prompt")
 
-                    # ④ 生成参数 (采样设置 + 高清修复, 默认全部显示)
-                    yield Label("生成参数", classes="sec-label")
+                    yield Label(tr("生成参数"), classes="sec-label")
                     with Horizontal():
-                        sampler_opts = [(s, s) for s in self._samplers]
-                        yield Select(sampler_opts, prompt="采样器 (Sampler)", id="sampler", value="ER SDE", allow_blank=False)
-                        sched_opts = [(s, s) for s in self._schedulers]
-                        yield Select(sched_opts, prompt="Schedule Type (调度器)", id="scheduler", value="beta", allow_blank=False)
+                        yield Select([(s, s) for s in self._samplers], prompt=tr("采样器 (Sampler)"), id="sampler", value="ER SDE", allow_blank=False)
+                        yield Select([(s, s) for s in self._schedulers], prompt=tr("Schedule Type (调度器)"), id="scheduler", value="beta", allow_blank=False)
                     with Grid(classes="param-grid"):
-                        yield from self._param_cell("步数 (Steps)", "32", "steps", "integer")
-                        yield from self._param_cell("CFG 引导", "4.0", "cfg-scale", "number")
-                        yield from self._param_cell("蒸馏 CFG (Anima)", "3.0", "dcfg-scale", "number")
-                        yield from self._param_cell("Shift (sigma)", "1.0", "sigma-shift", "number")
-                        yield from self._param_cell("种子 (Seed)", "-1", "seed", "integer")
-                        yield from self._param_cell("分辨率预设", "", "resolution", "resolution")
-                        yield from self._param_cell("Batch Count", "1", "n-iter", "integer")
-                        yield from self._param_cell("Batch Size", "1", "batch-size", "integer")
-                        yield from self._param_cell("宽度 (Width)", "1024", "width", "integer")
-                        yield from self._param_cell("高度 (Height)", "1024", "height", "integer")
+                        yield from self._param_cell(tr("步数 (Steps)"), "32", "steps", "integer")
+                        yield from self._param_cell(tr("CFG 引导"), "4.0", "cfg-scale", "number")
+                        yield from self._param_cell(tr("蒸馏 CFG (Anima)"), "3.0", "dcfg-scale", "number")
+                        yield from self._param_cell(tr("Shift (sigma)"), "1.0", "sigma-shift", "number")
+                        yield from self._param_cell(tr("种子 (Seed)"), "-1", "seed", "integer")
+                        yield from self._param_cell(tr("分辨率预设"), "", "resolution", "resolution")
+                        yield from self._param_cell(tr("Batch Count"), "1", "n-iter", "integer")
+                        yield from self._param_cell(tr("Batch Size"), "1", "batch-size", "integer")
+                        yield from self._param_cell(tr("宽度 (Width)"), "1024", "width", "integer")
+                        yield from self._param_cell(tr("高度 (Height)"), "1024", "height", "integer")
 
-                    # ── 高清修复 (并入生成参数区) ──
-                    yield Label("高清修复 (HR Fix)", classes="sec-label")
+                    yield Label(tr("高清修复 (HR Fix)"), classes="sec-label")
                     with Horizontal(classes="hr-row"):
-                        yield Checkbox("启用高清修复", id="enable-hr")
-                        yield Input("2.0", placeholder="放大倍数", id="hr-scale", type="number")
+                        yield Checkbox(tr("启用高清修复"), id="enable-hr")
+                        yield Input("2.0", placeholder=tr("放大倍数"), id="hr-scale", type="number")
                     with Horizontal(classes="hr-row"):
-                        hr_up_opt = [
-                            ("Latent", "Latent"),
-                            ("ESRGAN_4x", "ESRGAN_4x"),
-                            ("R-ESRGAN 4x+", "R-ESRGAN 4x+"),
-                        ]
-                        yield Select(hr_up_opt, prompt="放大器", id="hr-upscaler", value="Latent", allow_blank=False)
-                        yield Input("0.7", placeholder="降噪强度", id="denoising", type="number")
+                        yield Select([("Latent", "Latent"), ("ESRGAN_4x", "ESRGAN_4x"), ("R-ESRGAN 4x+", "R-ESRGAN 4x+")], prompt=tr("放大器"), id="hr-upscaler", value="Latent", allow_blank=False)
+                        yield Input("0.7", placeholder=tr("降噪强度"), id="denoising", type="number")
 
                 # ── LoRA 选择 (可折叠, 折叠时也显示已选摘要) ──
-                with Collapsible(
-                    title="LoRA",
-                    collapsed=False,
-                    id="sect-lora",
-                    collapsed_symbol="[+]",
-                    expanded_symbol="[-]",
-                ):
+                with Collapsible(title=tr("LoRA"), collapsed=False, id="sect-lora"):
                     with Vertical(classes="contents-pad"):
-                        yield Static("正在加载 LoRA 列表...", id="lora-info")
+                        yield Static(tr("正在加载 LoRA 列表..."), id="lora-info")
                         with Vertical(id="lora-container"):
-                            pass  # 启动后动态填充
-                # 折叠时也常驻显示已选择的 LoRA 和权重 (稍小/弱化字体)
+                            pass
                 yield Static("", id="lora-summary")
 
                 # ── ADetailer 插件 ──
-                with Collapsible(
-                    title="ADetailer 局部修复 (插件)",
-                    collapsed=False,
-                    id="sect-adetailer",
-                    collapsed_symbol="[+]",
-                    expanded_symbol="[-]",
-                ):
+                with Collapsible(title=tr("ADetailer 局部修复 (插件)"), collapsed=False, id="sect-adetailer"):
                     with Vertical(classes="contents-pad"):
                         with Horizontal(classes="hr-row"):
-                            yield Checkbox("自动修脸", id="ad-face-enable")
-                            yield Select([("", "不使用 / 默认")], prompt="修脸模型", id="ad-face-model", allow_blank=False)
+                            yield Checkbox(tr("自动修脸"), id="ad-face-enable")
+                            yield Select([("", tr("不使用 / 默认"))], prompt=tr("修脸模型"), id="ad-face-model", allow_blank=False)
                         with Horizontal(classes="hr-row"):
-                            yield Checkbox("自动修手", id="ad-hand-enable")
-                            yield Select([("", "不使用 / 默认")], prompt="修手模型", id="ad-hand-model", allow_blank=False)
+                            yield Checkbox(tr("自动修手"), id="ad-hand-enable")
+                            yield Select([("", tr("不使用 / 默认"))], prompt=tr("修手模型"), id="ad-hand-model", allow_blank=False)
 
             # ────── 右: 输出面板 ──────
             with Vertical(id="output-panel"):
-                yield Button("生成图片  (Ctrl+G)", id="generate")
-                yield Static("等待连接...", id="status-display")
+                yield Button(tr("生成图片  (Ctrl+G)"), id="generate")
+                yield Static(tr("等待连接..."), id="status-display")
 
-                yield Label("配置预设", classes="panel-title")
-                yield Select([], prompt="选择配置...", id="config-select", allow_blank=True)
+                yield Label(tr("配置预设"), classes="panel-title")
+                yield Select([], prompt=tr("选择配置..."), id="config-select", allow_blank=True)
                 with Horizontal(classes="config-row"):
-                    yield Input("", placeholder="新配置名 (留空=覆盖当前)", id="config-name")
-                    yield Button("保存", id="save-config")
+                    yield Input("", placeholder=tr("新配置名 (留空=覆盖当前)"), id="config-name")
+                    yield Button(tr("保存"), id="save-config")
 
                 yield Rule()
-                yield Label("生成进度", classes="panel-title")
+                yield Label(tr("生成进度"), classes="panel-title")
                 yield ProgressBar(id="progress", total=100, show_eta=False)
                 yield Static("", id="eta-display")
 
-                yield Label("输出日志", classes="panel-title")
+                yield Label(tr("输出预览"), classes="panel-title")
+                yield ImagePreview(tr("无预览"), id="t2i-preview", max_w=46, max_h=16)
+
+                yield Label(tr("输出日志"), classes="panel-title")
                 yield RichLog(id="output-log", highlight=True, markup=True, wrap=True)
 
         # ────── 底部按钮栏 ──────
         with Horizontal(id="button-bar"):
-            yield Button("刷新模型 (Ctrl+R)", id="refresh")
-            yield Button("保存配置 (Ctrl+S)", id="save-config-bottom")
-            yield Button("退出 (Ctrl+Q)", id="quit", variant="error")
-
-        yield Footer()
+            yield Button(tr("刷新模型 (Ctrl+R)"), id="refresh")
+            yield Button(tr("保存配置 (Ctrl+S)"), id="save-config-bottom")
+            yield Button(tr("退出 (Ctrl+Q)"), id="quit", variant="error")
 
     def _param_cell(self, label: str, value: str, wid: str, ptype: str):
-        """生成一个 标签+输入框 单元格。ptype='resolution' 时生成分辨率 Select"""
         with Vertical(classes="param-cell"):
             yield Label(label, classes="param-label")
             if ptype == "resolution":
@@ -584,7 +450,6 @@ class T2IApp(App[None]):
     # ═══════════════════════════════════════════════════════
 
     async def on_mount(self) -> None:
-        """缓存组件引用、聚焦提示词、加载 API 数据"""
         self.output_log = self.query_one("#output-log", RichLog)
         self.progress_bar = self.query_one("#progress", ProgressBar)
         self.eta_display = self.query_one("#eta-display", Static)
@@ -596,17 +461,15 @@ class T2IApp(App[None]):
 
         self.output_log.write("[bold cyan]SD WebUI 文生图 TUI 已启动[/]")
         self.output_log.write(f"  API: {API_BASE}")
-        self.output_log.write(f"  输出目录: {os.path.abspath(OUTPUT_DIR)}")
-        self.output_log.write(f"  配置目录: {os.path.abspath(CONFIG_DIR)}")
-        self.output_log.write("[dim]快捷键: Ctrl+G 生成 | Ctrl+R 刷新 | Ctrl+S 保存 | Ctrl+Q 退出[/]")
+        self.output_log.write(f"  {tr('输出目录')}: {os.path.abspath(OUTPUT_DIR)}")
+        self.output_log.write(f"  {tr('配置目录')}: {os.path.abspath(CONFIG_DIR)}")
+        self.output_log.write("[dim]Ctrl+G 生成 | Ctrl+R 刷新 | Ctrl+S 保存 | Ctrl+Q 退出[/]")
         self.output_log.write("---")
 
-        # 让光标直接落在提示词框, 启动即可输入
         try:
             self.query_one("#prompt", TextArea).focus()
         except Exception:
             pass
-
         self.load_api_data()
 
     def on_unmount(self) -> None:
@@ -614,12 +477,11 @@ class T2IApp(App[None]):
             self._poll_task.cancel()
         if self._gen_task:
             self._gen_task.cancel()
-        # 退出前记住本次运行参数, 下次启动自动恢复
         self._save_last_config()
 
     def watch_generating(self, value: bool) -> None:
         self.gen_btn.disabled = value
-        self.gen_btn.label = "生成中..." if value else "生成图片  (Ctrl+G)"
+        self.gen_btn.label = tr("生成中...") if value else tr("生成图片  (Ctrl+G)")
         self.refresh_btn.disabled = value
 
     def watch_progress_pct(self, value: float) -> None:
@@ -631,43 +493,39 @@ class T2IApp(App[None]):
 
     @work(exclusive=True, group="api")
     async def load_api_data(self) -> None:
-        """获取 checkpoints / text_encoder / vae / loras / samplers / schedulers / adetailer"""
         try:
-            self.output_log.write("[dim]正在加载模型数据...[/]")
-            self.lora_info.update("正在加载 LoRA 列表...")
-            self.status_display.update("正在连接 API...")
+            self.output_log.write(f"[dim]{tr('正在加载模型数据...')}[/]")
+            self.lora_info.update(tr("正在加载 LoRA 列表..."))
+            self.status_display.update(tr("正在连接 API..."))
 
-            async with httpx.AsyncClient(base_url=SD_WEBUI_URL, timeout=20, trust_env=False) as client:
+            async with SDClient(SD_WEBUI_URL, timeout=20) as client:
+                http = client.http
                 for ep in ("/sdapi/v1/refresh-checkpoints", "/sdapi/v1/refresh-loras"):
                     try:
-                        await client.post(ep)
+                        await http.post(ep)
                     except Exception:
                         pass
 
                 opts, models, modules, loras, samplers, schedulers, ad = await asyncio.gather(
-                    self._get_json(client, "/sdapi/v1/options", {}),
-                    self._get_json(client, "/sdapi/v1/sd-models", []),
-                    self._get_json(client, "/sdapi/v1/sd-modules", []),
-                    self._get_json(client, "/sdapi/v1/loras", []),
-                    self._get_json(client, "/sdapi/v1/samplers", []),
-                    self._get_json(client, "/sdapi/v1/schedulers", []),
-                    self._get_json(client, "/adetailer/v1/ad_model", {}),
+                    client.get_json("/sdapi/v1/options", {}),
+                    client.get_json("/sdapi/v1/sd-models", []),
+                    client.get_json("/sdapi/v1/sd-modules", []),
+                    client.get_json("/sdapi/v1/loras", []),
+                    client.get_json("/sdapi/v1/samplers", []),
+                    client.get_json("/sdapi/v1/schedulers", []),
+                    client.get_json("/adetailer/v1/ad_model", {}),
                 )
 
             self._checkpoints = models or []
             self._loras = loras or []
             self._defaults = opts or {}
-
             if samplers:
                 self._samplers = [s.get("name") for s in samplers if s.get("name")]
             if schedulers:
                 self._schedulers = [s.get("name") for s in schedulers if s.get("name")]
-
             ad_models = ad.get("ad_model", []) if isinstance(ad, dict) else []
             self._ad_models = [m for m in ad_models if isinstance(m, str) and m]
-
             self._text_encoders, self._vaes = self._split_modules(modules)
-
             self._families = {
                 k.replace("forge_checkpoint_", ""): v
                 for k, v in (opts or {}).items()
@@ -686,33 +544,22 @@ class T2IApp(App[None]):
             n_vae = len(self._vaes)
             n_lora = len(self._loras)
             self.status_display.update(
-                f"已连接 | {n_ckpt} 模型 | {n_te} 编码器 | {n_vae} VAE | {n_lora} LoRA"
+                trf("已连接 | {} 模型 | {} 编码器 | {} VAE | {} LoRA", n_ckpt, n_te, n_vae, n_lora)
             )
             self.output_log.write(
-                f"[green]OK[/] 加载完成: {n_ckpt} 模型, {n_te} 编码器, {n_vae} VAE, "
-                f"{n_lora} LoRA, {len(self._samplers)} 采样器, {len(self._ad_models)} ADetailer 模型"
+                f"[green]OK[/] {trf('加载完成: {} 模型, {} 编码器, {} VAE, {} LoRA, {} 采样器, {} ADetailer 模型', n_ckpt, n_te, n_vae, n_lora, len(self._samplers), len(self._ad_models))}"
             )
 
-            # 优先恢复上次运行参数, 否则回落到默认配置
             if not self._restore_last_config():
                 self._refresh_config_select(select=DEFAULT_CONFIG)
 
             self.output_log.write("---")
-            self.output_log.write("[dim]参数已就绪, 点击「生成图片」或按 Ctrl+G[/]")
+            self.output_log.write(f"[dim]{tr('参数已就绪, 点击「生成图片」或按 Ctrl+G')}[/]")
         except Exception as e:
-            self.output_log.write(f"[red]API 数据加载失败: {e}[/]")
-            self.status_display.update("API 加载失败, 请检查服务是否启动")
+            self.output_log.write(f"[red]{tr('API 加载失败, 请检查服务是否启动')}: {e}[/]")
+            self.status_display.update(tr("API 加载失败, 请检查服务是否启动"))
         finally:
             self.refresh_btn.disabled = False
-
-    async def _get_json(self, client: httpx.AsyncClient, path: str, default: Any) -> Any:
-        try:
-            resp = await client.get(path, timeout=12)
-            if resp.status_code == 200:
-                return resp.json()
-        except Exception:
-            pass
-        return default
 
     def _split_modules(self, modules: list) -> tuple[list, list]:
         text_encoders: list[dict[str, Any]] = []
@@ -729,7 +576,6 @@ class T2IApp(App[None]):
         return text_encoders, vaes
 
     async def _populate_model_selects(self, opts: dict) -> None:
-        # ── Checkpoint ──
         ckpt_select = self.query_one("#checkpoint", Select)
         ckpt_opts = []
         for m in self._checkpoints:
@@ -738,18 +584,17 @@ class T2IApp(App[None]):
         if ckpt_opts:
             ckpt_select.set_options(ckpt_opts)
         else:
-            ckpt_select.set_options([("", "无可用模型")])
+            ckpt_select.set_options([("", tr("无可用模型"))])
         current_model = str(opts.get("sd_model_checkpoint", "") or "")
         try:
             ckpt_select.value = current_model
         except Exception:
             if ckpt_opts:
                 ckpt_select.value = ckpt_opts[0][0]
-        ckpt_select.prompt = "主模型 Checkpoint"
+        ckpt_select.prompt = tr("主模型")
 
-        # ── Text Encoder ──
         te_select = self.query_one("#text-encoder", Select)
-        te_opts = [("", "不使用 / 默认")] + [
+        te_opts = [("", tr("不使用 / 默认"))] + [
             (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
             for m in self._text_encoders
         ]
@@ -761,9 +606,8 @@ class T2IApp(App[None]):
             te_select.value = ""
         te_select.prompt = "Text Encoder"
 
-        # ── VAE ──
         vae_select = self.query_one("#vae", Select)
-        vae_opts = [("", "自动 / 无")] + [
+        vae_opts = [("", tr("自动 / 无"))] + [
             (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
             for m in self._vaes
         ]
@@ -775,7 +619,6 @@ class T2IApp(App[None]):
             vae_select.value = ""
         vae_select.prompt = "VAE"
 
-        # ── CLIP skip ──
         clip_skip = opts.get("CLIP_stop_at_last_layers", 2)
         try:
             self.query_one("#clip-skip", Input).value = str(int(float(clip_skip)))
@@ -824,10 +667,8 @@ class T2IApp(App[None]):
             pass
 
     async def _populate_sampler_selects(self) -> None:
-        sampler_sel = self.query_one("#sampler", Select)
-        sampler_sel.set_options([(s, s) for s in self._samplers])
-        sched_sel = self.query_one("#scheduler", Select)
-        sched_sel.set_options([(s, s) for s in self._schedulers])
+        self.query_one("#sampler", Select).set_options([(s, s) for s in self._samplers])
+        self.query_one("#scheduler", Select).set_options([(s, s) for s in self._schedulers])
 
     async def _populate_adetailer_selects(self) -> None:
         face_models = [m for m in self._ad_models if "face" in m.lower() or "landmark" in m.lower()]
@@ -838,32 +679,32 @@ class T2IApp(App[None]):
             hand_models = list(self._ad_models)
 
         face_sel = self.query_one("#ad-face-model", Select)
-        face_sel.set_options([("", "不使用 / 默认")] + [(m, m) for m in face_models])
+        face_sel.set_options([("", tr("不使用 / 默认"))] + [(m, m) for m in face_models])
         try:
             face_sel.value = AD_FACE_DEFAULT if AD_FACE_DEFAULT in face_models else (
                 face_models[0] if face_models else ""
             )
         except Exception:
             face_sel.value = ""
-        face_sel.prompt = "修脸模型"
+        face_sel.prompt = tr("修脸模型")
 
         hand_sel = self.query_one("#ad-hand-model", Select)
-        hand_sel.set_options([("", "不使用 / 默认")] + [(m, m) for m in hand_models])
+        hand_sel.set_options([("", tr("不使用 / 默认"))] + [(m, m) for m in hand_models])
         try:
             hand_sel.value = AD_HAND_DEFAULT if AD_HAND_DEFAULT in hand_models else (
                 hand_models[0] if hand_models else ""
             )
         except Exception:
             hand_sel.value = ""
-        hand_sel.prompt = "修手模型"
+        hand_sel.prompt = tr("修手模型")
 
     async def _populate_loras(self, lora_list: list[dict[str, Any]]) -> None:
         await self.lora_container.remove_children()
         if not lora_list:
-            self.lora_info.update("未获取到 LoRA, 或 API 不支持")
+            self.lora_info.update(tr("未获取到 LoRA, 或 API 不支持"))
             self._update_lora_summary()
             return
-        self.lora_info.update(f"共 {len(lora_list)} 个 LoRA, 勾选启用并设置权重")
+        self.lora_info.update(trf("共 {} 个 LoRA, 勾选启用并设置权重", len(lora_list)))
         for i, lora in enumerate(lora_list):
             name = lora.get("name", "")
             if not name:
@@ -876,7 +717,6 @@ class T2IApp(App[None]):
         self._update_lora_summary()
 
     def _update_lora_summary(self) -> None:
-        """更新 LoRA 已选摘要 (折叠时也常驻显示, 稍小/弱化字体)"""
         try:
             summary = self.query_one("#lora-summary", Static)
         except Exception:
@@ -888,7 +728,7 @@ class T2IApp(App[None]):
             return
         summary.styles.display = "block"
         parts = [f"{name}@{weight:g}" for name, weight in selected]
-        summary.update(f"已选 LoRA: {', '.join(parts)}")
+        summary.update(f"{tr('已选 LoRA')}: {', '.join(parts)}")
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         cb = event.checkbox
@@ -901,7 +741,7 @@ class T2IApp(App[None]):
             self._update_lora_summary()
 
     # ═══════════════════════════════════════════════════════
-    # 配置预设 (configs/*.json)
+    # 配置预设
     # ═══════════════════════════════════════════════════════
 
     def _scan_configs(self) -> list[str]:
@@ -997,8 +837,6 @@ class T2IApp(App[None]):
                         break
         except Exception:
             pass
-
-        # 程序化赋值不触发 Changed 事件, 手动刷新 LoRA 摘要
         self._update_lora_summary()
 
         try:
@@ -1073,31 +911,23 @@ class T2IApp(App[None]):
         try:
             cfg = self._collect_config()
             cfg.pop("saved_at", None)
-
             name = str(self.query_one("#config-name", Input).value).strip()
             if name:
                 fname = name if name.lower().endswith(".json") else f"{name}.json"
             else:
                 sel_val = str(self.query_one("#config-select", Select).value or "")
                 fname = sel_val if sel_val.lower().endswith(".json") else DEFAULT_CONFIG
-
             os.makedirs(CONFIG_DIR, exist_ok=True)
             path = os.path.join(CONFIG_DIR, fname)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
-
             self.query_one("#config-name", Input).value = ""
             self._refresh_config_select(select=fname)
-            self.output_log.write(f"[green]配置已保存: {path}[/]")
+            self.output_log.write(f"[green]{tr('配置已保存')}: {path}[/]")
         except Exception as e:
-            self.output_log.write(f"[red]保存配置失败: {e}[/]")
-
-    # ═══════════════════════════════════════════════════════
-    # 记住上次运行参数 (last_run.json)
-    # ═══════════════════════════════════════════════════════
+            self.output_log.write(f"[red]{tr('保存配置失败')}: {e}[/]")
 
     def _save_last_config(self) -> None:
-        """把当前界面上的全部参数写入 configs/last_run.json, 供下次启动恢复"""
         try:
             cfg = self._collect_config()
             cfg.pop("saved_at", None)
@@ -1109,14 +939,13 @@ class T2IApp(App[None]):
             pass
 
     def _restore_last_config(self) -> bool:
-        """启动时恢复上次运行参数; 文件不存在返回 False"""
         path = os.path.join(CONFIG_DIR, LAST_CONFIG)
         cfg = self._load_config_file(path)
         if not cfg:
             return False
         self._apply_config(cfg)
         self._refresh_config_select(select=LAST_CONFIG)
-        self.output_log.write(f"[green]已恢复上次运行参数: {path}[/]")
+        self.output_log.write(f"[green]{tr('已恢复上次运行参数')}: {path}[/]")
         return True
 
     # ═══════════════════════════════════════════════════════
@@ -1138,7 +967,7 @@ class T2IApp(App[None]):
                 cfg = self._load_config_file(path)
                 if cfg:
                     self._apply_config(cfg)
-                    self.output_log.write(f"[green]已加载配置: {val}[/]")
+                    self.output_log.write(f"[green]{tr('已加载配置')}: {val}[/]")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn = event.button.id
@@ -1162,7 +991,7 @@ class T2IApp(App[None]):
         self._save_current_config()
 
     def action_quit(self) -> None:
-        self.exit()
+        self.app.exit()
 
     # ═══════════════════════════════════════════════════════
     # 生成图片
@@ -1180,49 +1009,50 @@ class T2IApp(App[None]):
         self.generating = True
         self.progress_pct = 0.0
         self.progress_bar.progress = 0
-        self.eta_display.update("准备中...")
-        self.output_log.write("[bold cyan]开始生成图片...[/]")
+        self.eta_display.update(tr("准备中..."))
+        self.output_log.write(f"[bold cyan]{tr('开始生成图片...')}[/]")
         self.output_log.write("---")
 
         try:
-            async with httpx.AsyncClient(base_url=SD_WEBUI_URL, timeout=1200, trust_env=False) as client:
-                self._poll_task = asyncio.create_task(self._poll_progress(client))
+            async with SDClient(SD_WEBUI_URL, timeout=1200) as client:
+                http = client.http
+                self._poll_task = asyncio.create_task(self._poll_progress(http))
                 try:
-                    response = await client.post("/sdapi/v1/txt2img", json=payload)
+                    response = await http.post("/sdapi/v1/txt2img", json=payload)
                 finally:
                     if self._poll_task:
                         self._poll_task.cancel()
                         self._poll_task = None
 
                 if response.status_code != 200:
-                    self.output_log.write(f"[red]请求失败: HTTP {response.status_code}[/]")
+                    self.output_log.write(f"[red]{tr('请求失败')}: HTTP {response.status_code}[/]")
                     self.output_log.write(f"[red]{response.text[:500]}[/]")
-                    self.eta_display.update("生成失败")
+                    self.eta_display.update(tr("生成失败"))
                     return
 
                 result = response.json()
                 await self._process_results(result, payload)
 
         except asyncio.CancelledError:
-            self.output_log.write("[yellow]生成被取消[/]")
+            self.output_log.write(f"[yellow]{tr('生成被取消')}[/]")
         except httpx.TimeoutException:
-            self.output_log.write("[red]请求超时, 请检查尺寸/步数是否过大[/]")
+            self.output_log.write(f"[red]{tr('请求超时, 请检查尺寸/步数是否过大')}[/]")
         except httpx.ConnectError:
-            self.output_log.write(f"[red]无法连接 {SD_WEBUI_URL}, 请确认 API 已启动[/]")
+            self.output_log.write(f"[red]{tr('无法连接')} {SD_WEBUI_URL}, {tr('请确认 API 已启动')}[/]")
         except Exception as exc:
-            self.output_log.write(f"[red]发生错误: {exc}[/]")
+            self.output_log.write(f"[red]{tr('发生错误')}: {exc}[/]")
         finally:
             self.generating = False
             self.eta_display.update("")
 
     async def _check_api(self) -> bool:
         try:
-            async with httpx.AsyncClient(base_url=SD_WEBUI_URL, timeout=5, trust_env=False) as c:
-                r = await c.get("/sdapi/v1/sd-models")
+            async with SDClient(SD_WEBUI_URL, timeout=5) as c:
+                r = await c.http.get("/sdapi/v1/sd-models")
                 return r.status_code == 200
         except Exception:
-            self.output_log.write(f"[red]无法连接 SD WebUI ({SD_WEBUI_URL})[/]")
-            self.output_log.write("[yellow]请确认: 1) WebUI 已启动  2) 已添加 --api 参数[/]")
+            self.output_log.write(f"[red]{tr('无法连接 SD WebUI')} ({SD_WEBUI_URL})[/]")
+            self.output_log.write("[yellow]1) WebUI 已启动  2) 已添加 --api 参数[/]")
             return False
 
     def _detect_preset(self, ckpt_basename: str) -> str:
@@ -1236,10 +1066,7 @@ class T2IApp(App[None]):
         return self._preset
 
     def _ad_arg(self, model: str) -> dict[str, Any]:
-        return {
-            "ad_model": model,
-            **AD_DEFAULTS,
-        }
+        return {"ad_model": model, **AD_DEFAULTS}
 
     def _build_payload(self) -> dict[str, Any] | None:
         try:
@@ -1257,27 +1084,22 @@ class T2IApp(App[None]):
             sampler = self._select_str("#sampler", "ER SDE")
             scheduler = self._select_str("#scheduler", "beta")
             clip_skip = int(float(self.query_one("#clip-skip", Input).value))
-
             ckpt = self._select_str("#checkpoint")
             te = self._select_str("#text-encoder")
             vae = self._select_str("#vae")
-
             hr_enabled = self.query_one("#enable-hr", Checkbox).value
             hr_scale = float(self.query_one("#hr-scale", Input).value) if hr_enabled else 2.0
             hr_upscaler = self._select_str("#hr-upscaler", "Latent")
             denoising = float(self.query_one("#denoising", Input).value)
-
             selected_loras = self._get_selected_loras()
         except (ValueError, TypeError) as e:
-            self.output_log.write(f"[red]参数解析错误: {e}[/]")
+            self.output_log.write(f"[red]{tr('参数解析错误')}: {e}[/]")
             return None
 
-        # ── 完整提示词 ──
         full_prompt = prompt
         for lora_name, lora_weight in selected_loras:
             full_prompt += f" <lora:{lora_name}:{lora_weight}>"
 
-        # ── ForgeUI Neo: forge_additional_modules (text_encoder + vae) ──
         preset = self._detect_preset(ckpt) if ckpt else self._preset
         BUILTIN_TE_PRESETS = {"sd", "xl"}
         additional_modules: list[str] = []
@@ -1289,9 +1111,7 @@ class T2IApp(App[None]):
         if vae_path:
             additional_modules.append(vae_path)
 
-        override_settings: dict[str, Any] = {
-            "CLIP_stop_at_last_layers": clip_skip,
-        }
+        override_settings: dict[str, Any] = {"CLIP_stop_at_last_layers": clip_skip}
         if ckpt:
             override_settings["sd_model_checkpoint"] = ckpt
             override_settings["forge_preset"] = preset
@@ -1321,7 +1141,6 @@ class T2IApp(App[None]):
             "override_settings_restore_afterwards": True,
         }
 
-        # ── ADetailer 局部修复 ──
         ad_args: list[dict[str, Any]] = []
         try:
             face_en = self.query_one("#ad-face-enable", Checkbox).value
@@ -1337,17 +1156,16 @@ class T2IApp(App[None]):
         if ad_args:
             payload["alwayson_scripts"] = {"ADetailer": {"args": ad_args}}
 
-        # ── 日志 ──
-        self.output_log.write(f"[dim]提示词: {full_prompt[:100]}{'...' if len(full_prompt) > 100 else ''}[/]")
+        self.output_log.write(f"[dim]{tr('提示词')}: {full_prompt[:100]}{'...' if len(full_prompt) > 100 else ''}[/]")
         self.output_log.write(
             f"[dim]Steps={steps} CFG={cfg} DCFG={dcfg} Shift={sigma_shift} "
             f"{width}x{height} Seed={seed} Batch={n_iter}x{batch}[/]"
         )
-        self.output_log.write(f"[dim]采样器={sampler} Schedule={scheduler} 预设={preset}[/]")
+        self.output_log.write(f"[dim]{tr('采样器')}={sampler} Schedule={scheduler} {tr('预设')}={preset}[/]")
         if ckpt:
-            self.output_log.write(f"[dim]模型: {ckpt}  TE: {te or '默认'}  VAE: {vae or '自动'}[/]")
+            self.output_log.write(f"[dim]{tr('模型')}: {ckpt}  TE: {te or '默认'}  VAE: {vae or '自动'}[/]")
         if additional_modules:
-            self.output_log.write(f"[dim]附加模块: {', '.join(os.path.basename(p) for p in additional_modules)}[/]")
+            self.output_log.write(f"[dim]{tr('附加模块')}: {', '.join(os.path.basename(p) for p in additional_modules)}[/]")
         if selected_loras:
             self.output_log.write(f"[dim]LoRA: {', '.join(f'{n}@{w}' for n, w in selected_loras)}[/]")
         if hr_enabled:
@@ -1358,7 +1176,6 @@ class T2IApp(App[None]):
                 f"(steps={AD_DEFAULTS['ad_steps']}, cfg={AD_DEFAULTS['ad_cfg_scale']}, "
                 f"denoise={AD_DEFAULTS['ad_denoising_strength']})[/]"
             )
-
         return payload
 
     def _basename_to_path(self, module_list: list[dict], basename: str) -> str:
@@ -1374,7 +1191,10 @@ class T2IApp(App[None]):
         for child in self.lora_container.children:
             if not isinstance(child, Horizontal):
                 continue
-            cb = child.query_one(Checkbox)
+            try:
+                cb = child.query_one(Checkbox)
+            except Exception:
+                continue  # 行尚未挂载完成, 跳过
             if cb.value:
                 name = str(cb.label)
                 wt_inp = child.query_one(Input)
@@ -1398,13 +1218,11 @@ class T2IApp(App[None]):
                 self.progress_pct = pct
                 if total:
                     if eta > 0:
-                        self.eta_display.update(
-                            f"进度 {pct:.0f}% | 步骤 {step}/{total} | 预计剩余 {eta:.0f}s"
-                        )
+                        self.eta_display.update(trf("进度 {}% | 步骤 {}/{} | 预计剩余 {}s", pct, step, total, eta))
                     else:
-                        self.eta_display.update(f"进度 {pct:.0f}% | 步骤 {step}/{total}")
+                        self.eta_display.update(trf("进度 {}% | 步骤 {}/{}", pct, step, total))
                 else:
-                    self.eta_display.update(f"进度 {pct:.0f}%")
+                    self.eta_display.update(trf("进度 {}%", pct))
             except Exception:
                 pass
             await asyncio.sleep(1.0)
@@ -1419,11 +1237,16 @@ class T2IApp(App[None]):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         images = result.get("images", [])
 
-        self.output_log.write("[bold green]生成完成[/]")
-        self.output_log.write(f"  种子: {seed_used}")
-        self.output_log.write(f"  模型: {model_name}")
-        self.output_log.write(f"  采样器: {sampler_used}")
-        self.output_log.write(f"  数量: {len(images)}")
+        self.output_log.write(f"[bold green]{tr('生成完成')}[/]")
+        self.output_log.write(f"  {tr('种子')}: {seed_used}")
+        self.output_log.write(f"  {tr('模型')}: {model_name}")
+        self.output_log.write(f"  {tr('采样器')}: {sampler_used}")
+        self.output_log.write(f"  {tr('数量')}: {len(images)}")
+
+        try:
+            preview = self.query_one("#t2i-preview", ImagePreview)
+        except Exception:
+            preview = None
 
         for i, img_b64 in enumerate(images):
             try:
@@ -1431,7 +1254,9 @@ class T2IApp(App[None]):
                 filename = f"{timestamp}_seed{seed_used}_{i + 1}.png"
                 filepath = os.path.join(OUTPUT_DIR, filename)
                 image.save(filepath)
-                self.output_log.write(f"  [green]图片 {i + 1}: {filepath}[/]")
+                self.output_log.write(f"  [green]{tr('图片')} {i + 1}: {filepath}[/]")
+                if preview is not None and i == 0:
+                    preview.set_image(image)
 
                 info_path = filepath.replace(".png", "_params.json")
                 save_params = {
@@ -1456,20 +1281,38 @@ class T2IApp(App[None]):
                 with open(info_path, "w", encoding="utf-8") as f:
                     json.dump(save_params, f, ensure_ascii=False, indent=2)
             except Exception as e:
-                self.output_log.write(f"[red]保存图片 {i + 1} 失败: {e}[/]")
+                self.output_log.write(f"[red]{tr('保存图片失败')} {i + 1}: {e}[/]")
 
-        self.output_log.write(f"[green]已保存到: {os.path.abspath(OUTPUT_DIR)}[/]")
-
-        # 生成成功后记住本次参数, 下次启动自动恢复
+        self.output_log.write(f"[green]{tr('已保存到')}: {os.path.abspath(OUTPUT_DIR)}[/]")
         self._save_last_config()
 
 
 # ════════════════════════════════════════════════════════════
-# 入口
+# 独立运行入口 (python t2i.py)
 # ════════════════════════════════════════════════════════════
 
+
+class T2IApp(_ClipboardMixin, App[None]):
+    """独立运行的文生图应用."""
+
+    TITLE = "SD WebUI 文生图 - ForgeUI Neo"
+    SUB_TITLE = "Text-to-Image"
+
+    BINDINGS = [
+        Binding("ctrl+q", "quit", "退出", priority=True),
+        Binding("ctrl+p", "command_palette", "命令面板"),
+    ]
+
+    CSS = APP_CSS + T2I_CSS
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield T2IPane(id="t2i-pane")
+        yield Footer()
+
+
 def main() -> None:
-    T2IApp().run()
+    T2IApp(driver_class=_pick_driver_class()).run()
 
 
 if __name__ == "__main__":
