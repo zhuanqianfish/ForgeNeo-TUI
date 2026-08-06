@@ -5,3 +5,8 @@ configs/*
 __pycache__/
 *.pyc
 style.json
+fonts/*
+!fonts/.gitkeep
+build/
+dist/
+*.spec

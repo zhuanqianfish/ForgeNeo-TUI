@@ -14,14 +14,18 @@
 - **数据动态加载** — 启动时从 API 自动拉取模型、LoRA、采样器、调度器和 ADetailer 模型
 - **多行提示词** — 正向 / 负面提示词编辑器（6 行 / 3 行）
 - **LoRA 叠加** — 可勾选任意多个 LoRA 并单独设置权重；折叠时仍以弱化小字常驻显示已选摘要
+- **LoRA 树形目录** — 按文件夹路径自动分级显示，支持展开/折叠，带滚动条
 - **图生图** — 输入图片、重绘幅度装饰条、蒙版预览、模型 / VAE 选择
-- **输出图片预览** — 点击任意预览即可全屏查看，带关闭按钮（Esc / `q` / 按钮）
+- **高清图片预览** — 使用 textual-image 库自动选择最佳渲染后端（Kitty/Sixel/Block），点击全屏查看
+- **输出格式可配置** — 通过 `.env` 的 `OUTPUT_FORMAT` 支持 png/jpg/jpeg/webp/gif/bmp
+- **Nerd Font 图标** — 界面使用 Nerd Font 图标，可一键下载到项目本地
 - **国际化（i18n）** — 默认中文；非中文系统自动英文；可通过 `.env` 覆盖
-- **`.env` 启动配置** — 语言、WebUI 地址、输出目录
+- **`.env` 启动配置** — 语言、WebUI 地址、输出目录、输出格式
 - **智能文件选择器** — 有 GUI 会话时调用系统原生 OpenFileDialog，否则回退 TUI 内部选择器
 - **配置预设** — 界面内即可把参数保存 / 加载为 `configs/*.json` 命名预设
 - **记忆上次运行参数** — 退出与生成后自动保存，下次启动自动恢复
 - **实时进度** — 进度条、步骤计数与剩余时间估算
+- **可打包为 EXE** — 使用 PyInstaller 一键打包为 Windows 可执行文件
 
 ---
 
@@ -157,6 +161,7 @@ python i2i.py        # 独立运行图生图
 | `LANG` | *自动* | `zh` 或 `en` |
 | `SD_WEBUI_URL` | `http://127.0.0.1:7860` | WebUI API 地址 |
 | `OUTPUT_DIR` | `outputs` | 输出目录 |
+| `OUTPUT_FORMAT` | `png` | 输出图片格式（png/jpg/jpeg/webp/gif/bmp） |
 | `STYLE_CONFIG` | `configs/style.json` | 风格配置文件路径 |
 | `SPLASH_ENABLED` / `SPLASH_SECONDS` | `true` / `2.5` | 启动时显示 ASCII Logo 启动画面（任意键可跳过） |
 | `LOGO_COLORS` / `LOGO_ENABLED` | 渐变 / `true` | 启动 Logo 渐变颜色 / 是否显示 |
@@ -249,13 +254,67 @@ FONT_NAME=JetBrains Mono
 ├── t2i.py                       # 文生图模块（面板 + 独立应用）
 ├── i2i.py                       # 图生图模块（面板 + 独立应用）
 ├── install.py                   # 依赖检测/安装（首次运行, 带缓存）
+├── download_font.py             # Nerd Font 下载脚本
+├── build.bat / build.spec       # PyInstaller 打包脚本/配置
 ├── run.bat / run.ps1 / run.sh   # 启动脚本
 ├── requirements.txt             # Python 依赖
 ├── .env.example                 # 启动配置示例
 ├── style.example.json           # 风格配置示例
 ├── configs/                     # 配置预设 + style.json
+├── fonts/                       # Nerd Font 字体文件（下载后存放）
 └── outputs/                     # 生成图片 + 参数（已加入 .gitignore）
 ```
+
+---
+
+## Nerd Font 字体与图标
+
+本项目使用 Nerd Font 图标改善界面显示。推荐下载 Nerd Font 到项目本地：
+
+```bash
+# 下载 JetBrains Mono Nerd Font（推荐）
+python download_font.py jetbrains
+
+# 或选择其他字体
+python download_font.py --list    # 查看可用字体
+python download_font.py cascadia  # CaskaydiaCove (Windows Terminal 风格)
+python download_font.py fira      # FiraCode
+python download_font.py hack      # Hack
+```
+
+下载后，在 `.env` 中设置：
+
+```bash
+FONT_FILE=fonts/JetBrainsMonoNerdFont-Regular.ttf
+```
+
+启动时会自动安装字体到系统并尝试通过 OSC 50 切换终端字体。
+Windows Terminal 需在设置中手动选择该字体：`配置文件 → 默认值 → 外观 → 字体`。
+
+---
+
+## 打包为 Windows EXE
+
+使用 PyInstaller 将项目打包为单个 EXE 文件：
+
+```bash
+# 方法一：使用构建脚本（推荐）
+build.bat
+
+# 方法二：手动执行
+pip install pyinstaller
+pyinstaller build.spec --noconfirm
+```
+
+打包完成后，EXE 文件位于 `dist/ForgeUI-Neo-TUI.exe`。
+
+**使用方法：**
+1. 将 `ForgeUI-Neo-TUI.exe` 复制到任意目录
+2. 在同目录创建 `.env` 文件（从 `.env.example` 复制并修改）
+3. 运行 `ForgeUI-Neo-TUI.exe`
+
+> **注意：** EXE 所在目录用于读写 `.env`、`configs/`、`outputs/` 等文件。
+> 打包的字体和配置文件会自动从 EXE 内部读取。
 
 ---
 

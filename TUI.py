@@ -62,11 +62,21 @@ from textual.widgets import (
 # .env 启动配置
 # ════════════════════════════════════════════════════════════
 
+# PyInstaller 打包后: EXE 所在目录用于读写 (.env / configs / outputs)
+# 开发模式: 脚本所在目录
+if getattr(sys, "frozen", False):
+    ROOT_DIR = os.path.dirname(sys.executable)
+else:
+    ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# PyInstaller 打包资源的临时解压目录 (用于读取打包的字体等资源)
+_BUNDLE_DIR = getattr(sys, "_MEIPASS", ROOT_DIR)
+
 
 def _load_env() -> dict[str, str]:
     env: dict[str, str] = {}
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+        path = os.path.join(ROOT_DIR, ".env")
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 for line in f:
@@ -121,7 +131,6 @@ FALLBACK_SCHEDULERS = ["beta", "automatic", "karras", "normal", "exponential", "
 # ADetailer 默认参数 (内部使用, 不在界面展开)
 AD_DEFAULTS = {
     "ad_confidence": 0.3,
-    "ad_mask_k_largest": 0,
     "ad_steps": 20,
     "ad_cfg_scale": 4.0,
     "ad_denoising_strength": 0.35,
@@ -130,6 +139,90 @@ AD_DEFAULTS = {
 }
 AD_FACE_DEFAULT = "face_yolov8n.pt"
 AD_HAND_DEFAULT = "hand_yolov8n.pt"
+
+# ════════════════════════════════════════════════════════════
+# Nerd Font 图标常量 (需要终端安装 Nerd Font 才能正确显示)
+# 下载字体: python download_font.py jetbrains
+# ════════════════════════════════════════════════════════════
+
+# 图标使用 Nerd Font 字符码点 (nf-xxx 系列)
+# 如果终端不支持 Nerd Font, 这些字符可能显示为方框/空白
+class NF:
+    """Nerd Font 图标常量 (FontAwesome / Devicons / Octicons 集合)."""
+    # 文件夹 / 文件
+    FOLDER = "\uf07b"        # 
+    FOLDER_OPEN = "\uf07c"   # 
+    FILE = "\uf15b"          # 
+    IMAGE = "\uf1c5"         # 
+    # 操作
+    CLOSE = "\uf00d"         #  (times)
+    CHECK = "\uf00c"         #  (check)
+    REFRESH = "\uf021"       #  (refresh)
+    SAVE = "\uf0c7"          #  (save/floppy)
+    GENERATE = "\uf0e7"      #  (lightning)
+    QUIT = "\uf08b"          #  (sign-out)
+    SETTINGS = "\uf013"      #  (gear/cog)
+    # 状态
+    LINK = "\uf0c1"          #  (link/connected)
+    UNLINK = "\uf127"        #  (chain-broken/disconnected)
+    CLOCK = "\uf017"         #  (clock)
+    SPINNER = "\uf110"       #  (spinner)
+    INFO = "\uf05a"          #  (info-circle)
+    WARNING = "\uf071"       #  (warning)
+    ERROR = "\uf057"         #  (times-circle)
+    SUCCESS = "\uf058"       #  (check-circle)
+    # 模型 / AI
+    AI = "\uf544"            #  (brain)
+    MAGIC = "\uf0d0"         #  (magic)
+    PAINT_BRUSH = "\uf1fc"   #  (paint-brush)
+    PHOTO = "\uf03e"         #  (photo)
+    # 标签页
+    TAB = "\uf0ca"           #  (list)
+    # 其他
+    SEARCH = "\uf002"        #  (search)
+    EDIT = "\uf044"          #  (edit)
+    TRASH = "\uf1f8"         #  (trash)
+    EYE = "\uf06e"           #  (eye)
+    DOWNLOAD = "\uf019"      #  (download)
+    UPLOAD = "\uf093"        #  (upload)
+    COG = "\uf085"           #  (cogs)
+    SLIDERS = "\uf1de"       #  (sliders)
+    LAYER = "\uf064"         #  (layers)
+    CODE = "\uf121"          #  (code)
+    TERMINAL = "\uf120"      #  (terminal)
+    CHART = "\uf080"         #  (bar-chart)
+    DATABASE = "\uf1c0"      #  (database)
+    SERVER = "\uf233"        #  (server)
+    MICROCHIP = "\uf2db"     #  (microchip)
+    BOLT = "\uf0e7"          #  (bolt)
+    FIRE = "\uf06d"          #  (fire)
+    STAR = "\uf005"          #  (star)
+    HEART = "\uf004"         #  (heart)
+    HOME = "\uf015"          #  (home)
+    LIST = "\uf03a"          #  (list)
+    TH = "\uf00a"            #  (th)
+    CUBES = "\uf1b3"         #  (cubes)
+    PUZZLE = "\uf12e"        #  (puzzle-piece)
+    WRENCH = "\uf0ad"        #  (wrench)
+    LOCK = "\uf023"          #  (lock)
+    UNLOCK = "\uf09c"        #  (unlock)
+    KEY = "\uf084"           #  (key)
+    TAG = "\uf02b"           #  (tag)
+    BOOKMARK = "\uf02e"      #  (bookmark)
+    FLAG = "\uf024"          #  (flag)
+    CIRCLE = "\uf111"        #  (circle)
+    CIRCLE_O = "\uf10c"      #  (circle-o)
+    DOT = "\uf192"           #  (dot-circle-o)
+    PLUS = "\uf067"          #  (plus)
+    MINUS = "\uf068"         #  (minus)
+    ARROW_RIGHT = "\uf061"   #  (arrow-right)
+    ARROW_LEFT = "\uf060"    #  (arrow-left)
+    ARROW_UP = "\uf062"      #  (arrow-up)
+    ARROW_DOWN = "\uf063"    #  (arrow-down)
+    CHEVRON_DOWN = "\uf078"  #  (chevron-down)
+    CHEVRON_UP = "\uf077"    #  (chevron-up)
+    CHEVRON_RIGHT = "\uf054" #  (chevron-right)
+    CHEVRON_LEFT = "\uf053"  #  (chevron-left)
 
 # 分辨率预设: (显示名, (宽, 高)); (0,0) 表示自定义
 RESOLUTIONS: list[tuple[str, tuple[int, int]]] = [
@@ -542,7 +635,27 @@ class SDClient:
 
 # ════════════════════════════════════════════════════════════
 # 图片渲染 / 预览 / 全屏
+#
+# 使用 textual-image 库实现高清图片渲染:
+#   * KittyRenderer  → kitty 协议, 原生像素级 (最优)
+#   * SixelRenderer  → sixel 协议, 兼容更多终端
+#   * BlockRenderer  → 字符方块, 所有终端兼容 (画质较低)
+# textual-image 会自动检测终端能力并选择最佳后端。
 # ════════════════════════════════════════════════════════════
+
+# 尝试导入 textual-image; 失败时回退到 ANSI 半块渲染
+# 注意: textual_image.widget 在导入时会调用 get_cell_size() 查询终端像素尺寸,
+# 在不支持该转义序列的终端 (如 Windows Terminal) 上会超时报错 (无害但输出干扰信息)。
+# 解决方案: 在导入 widget 前预缓存 get_cell_size 结果, 跳过终端查询。
+try:
+    from textual_image._terminal import get_cell_size as _get_cell_size
+    from textual_image._terminal import CellSize as _CellSize
+    # 预设缓存: VT340 默认值 (10x20 像素), 避免终端转义序列查询超时
+    _get_cell_size._result = _CellSize(10, 20)
+    from textual_image.widget import Image as TImageWidget
+    _HAS_TEXTUAL_IMAGE = True
+except Exception:
+    _HAS_TEXTUAL_IMAGE = False
 
 
 def image_to_ansi(img: Image.Image, max_width: int = 58, max_height: int = 28) -> "RichText":
@@ -578,52 +691,97 @@ def image_to_ansi(img: Image.Image, max_width: int = 58, max_height: int = 28) -
         return RichText("")
 
 
-class ImagePreview(Static):
-    """可点击的图片预览: 显示 ANSI 渲染图, 点击后全屏查看."""
+class ImagePreview(Vertical):
+    """可点击的图片预览: 使用 textual-image 高清渲染, 点击后全屏查看.
+
+    当 textual-image 不可用时回退到 ANSI 半块渲染。
+    """
 
     def __init__(self, placeholder: str = "", max_w: int = 58, max_h: int = 28, **kw: Any):
-        super().__init__(placeholder or tr("无预览"), **kw)
+        super().__init__(**kw)
         self._max_w = max_w
         self._max_h = max_h
+        self._image: Image.Image | None = None
         self._ansi: RichText | None = None
         self._title: str = tr("输出预览")
+        self._placeholder_text = placeholder or tr("无预览")
+        self._content: Any = None  # 当前显示的子 widget
 
     def set_title(self, title: str) -> None:
         self._title = title
 
+    def _clear_content(self) -> None:
+        """移除当前内容 widget."""
+        if self._content is not None:
+            try:
+                self._content.remove()
+            except Exception:
+                pass
+            self._content = None
+
     def set_image(self, img: Image.Image | None) -> None:
         if img is None:
+            self._image = None
             self._ansi = None
-            self.update(tr("无预览"))
+            self._clear_content()
+            self._content = Static(self._placeholder_text, classes="preview-placeholder")
+            self.mount(self._content)
             return
+
+        self._image = img
+        self._clear_content()
+
+        if _HAS_TEXTUAL_IMAGE:
+            # 使用 textual-image 高清渲染 (自动选择 Kitty/Sixel/Block)
+            try:
+                self._content = TImageWidget(image=img, classes="preview-image")
+                self.mount(self._content)
+                self.tooltip = tr("点击放大查看")
+                return
+            except Exception:
+                pass
+
+        # 回退: ANSI 半块渲染
         self._ansi = image_to_ansi(img, self._max_w, self._max_h)
-        self.update(self._ansi or tr("无预览"))
+        self._content = Static(self._ansi or self._placeholder_text, classes="preview-image")
+        self.mount(self._content)
         self.tooltip = tr("点击放大查看")
 
     def on_click(self, event: Any) -> None:
-        if self._ansi:
+        # 有图片时打开全屏查看
+        if self._image is not None:
+            self.app.push_screen(FullscreenImage(self._image, self._title))
+        elif self._ansi is not None:
             self.app.push_screen(FullscreenImage(self._ansi, self._title))
 
 
 class FullscreenImage(Screen):
-    """全屏查看图片 (带关闭按钮 / Esc / q)."""
+    """全屏查看图片 (带关闭按钮 / Esc / q).
+
+    支持两种模式:
+      * 传入 PIL.Image → 使用 textual-image 高清渲染
+      * 传入 RichText  → 使用 ANSI 半块渲染 (回退)
+    """
 
     BINDINGS = [
         Binding("escape", "close", "关闭"),
         Binding("q", "close", "关闭"),
     ]
 
-    def __init__(self, ansi: "RichText", title: str = ""):
+    def __init__(self, image: "Image.Image | RichText", title: str = ""):
         super().__init__()
-        self._ansi = ansi
+        self._image = image
         self._title = title
 
     def compose(self) -> ComposeResult:
         with Vertical(id="fs-container"):
             with Horizontal(id="fs-header"):
                 yield Label(self._title, id="fs-title")
-                yield Button(tr("关闭 ✕"), id="fs-close", variant="error")
-            yield Static(self._ansi, id="fs-image")
+                yield Button(f"{tr('关闭')} {NF.CLOSE}", id="fs-close", variant="error")
+            if isinstance(self._image, Image.Image) and _HAS_TEXTUAL_IMAGE:
+                yield TImageWidget(image=self._image, id="fs-image")
+            else:
+                yield Static(self._image, id="fs-image")
 
     def action_close(self) -> None:
         self.dismiss()
@@ -711,8 +869,6 @@ _LOGO_ART: dict[str, list[str]] = {
     " ": ["     ", "     ", "     ", "     ", "     ", "     "],
 }
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-
 
 def render_logo_word(word: str) -> list[str]:
     """把单词渲染成 6 行 ASCII 艺术字 (统一填充至最大宽度 12 确保列对齐)."""
@@ -798,7 +954,12 @@ def get_style_config() -> dict:
     candidates.extend([os.path.join("configs", "style.json"), os.path.join(".", "style.json")])
     for style_path in candidates:
         try:
-            with open(os.path.join(ROOT_DIR, style_path), encoding="utf-8") as f:
+            p = os.path.join(ROOT_DIR, style_path)
+            if not os.path.exists(p):
+                p2 = os.path.join(_BUNDLE_DIR, style_path)
+                if os.path.exists(p2):
+                    p = p2
+            with open(p, encoding="utf-8") as f:
                 data = json.load(f)
             for sec, d in data.items():
                 if sec in cfg and isinstance(d, dict):
@@ -869,8 +1030,8 @@ def compute_css_variables() -> dict[str, str]:
         # 界面缩放等级 -> 预计算尺寸
         "pad": str(max(0, int(1 * scale))),
         "pad2": str(max(0, int(2 * scale))),
-        "prompt_h": str(max(2, int(6 * scale))),
-        "neg_h": str(max(1, int(3 * scale))),
+        "prompt_h": str(max(2, int(8 * scale))),
+        "neg_h": str(max(1, int(4 * scale))),
         "preview_h": str(max(4, int(12 * scale))),
         "i2i_preview_h": str(max(6, int(22 * scale))),
         "i2i_canvas_h": str(max(4, int(10 * scale))),
@@ -989,6 +1150,11 @@ def _apply_terminal_font() -> None:
     file_path = str(cfg.get("file", "") or "")
     if file_path:
         p = file_path if os.path.isabs(file_path) else os.path.join(ROOT_DIR, file_path)
+        if not os.path.exists(p):
+            # 打包模式: 尝试从 bundle 目录查找
+            p2 = os.path.join(_BUNDLE_DIR, file_path)
+            if os.path.exists(p2):
+                p = p2
         fam = _install_font_file(p)
         if fam:
             name = fam
@@ -1085,6 +1251,10 @@ class BackgroundImage(Static):
         path = cfg.get("path", "")
         if path:
             p = path if os.path.isabs(path) else os.path.join(ROOT_DIR, path)
+            if not os.path.exists(p):
+                p2 = os.path.join(_BUNDLE_DIR, path)
+                if os.path.exists(p2):
+                    p = p2
             try:
                 self._img = Image.open(p).convert("RGB")
             except Exception:
@@ -1233,9 +1403,21 @@ ImagePreview {
     background: #0d1526;
     padding: 1;
     content-align: center middle;
+    overflow: hidden;
 }
 ImagePreview:hover {
     border: solid $accent;
+}
+ImagePreview .preview-placeholder {
+    color: #64748b;
+    text-align: center;
+    width: 100%;
+    height: 100%;
+    content-align: center middle;
+}
+ImagePreview .preview-image {
+    width: 100%;
+    height: 100%;
 }
 #fs-container {
     width: 100%;

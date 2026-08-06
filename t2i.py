@@ -56,6 +56,7 @@ from TUI import (
     BackgroundImage,
     ImagePreview,
     LAST_CONFIG,
+    NF,
     OUTPUT_DIR,
     OUTPUT_FORMAT,
     PIL_FORMAT,
@@ -122,6 +123,32 @@ T2I_CSS = """
 }
 #t2i-pane #neg-prompt {
     height: $neg_h;
+}
+/* ── 提示词区域 (TextArea + 清空按钮) ── */
+#t2i-pane .prompt-area {
+    height: auto;
+    margin-bottom: 1;
+}
+#t2i-pane .prompt-area TextArea {
+    width: 100%;
+}
+#t2i-pane .clear-btn {
+    dock: right;
+    width: auto;
+    height: 1;
+    min-width: 0;
+    padding: 0 1;
+    margin: 0;
+    background: #1e293b 80%;
+    color: #94a3b8;
+    border: round #334155 50%;
+    text-align: center;
+    content-align: center middle;
+}
+#t2i-pane .clear-btn:hover {
+    background: #ef4444 60%;
+    color: #fff;
+    border: round #ef4444;
 }
 
 /* ── 可折叠分区 (LoRA / ADetailer) ── */
@@ -199,6 +226,47 @@ T2I_CSS = """
     padding: 0 1;
 }
 #t2i-pane .lora-row Input {
+    width: 30%;
+}
+/* ── LoRA 树形目录 ── */
+#t2i-pane #lora-container {
+    max-height: 24;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-size: 1 1;
+    scrollbar-color: #34d399 #0f172a;
+}
+#t2i-pane .lora-folder {
+    margin: 0;
+    padding: 0 0 0 1;
+    border: round #334155 60%;
+}
+#t2i-pane .lora-folder > CollapsibleTitle {
+    color: #34d399;
+    background: #1e293b 80%;
+    text-style: bold;
+    padding: 0 1;
+}
+#t2i-pane .lora-folder > CollapsibleTitle:hover {
+    background: #2b3b52;
+}
+#t2i-pane .lora-folder .lora-folder {
+    border: round #334155 40%;
+}
+#t2i-pane .lora-folder .lora-folder > CollapsibleTitle {
+    color: #60a5fa;
+    text-style: italic;
+}
+#t2i-pane .lora-leaf {
+    height: 3;
+    margin-bottom: 0;
+    padding-left: 1;
+}
+#t2i-pane .lora-leaf Checkbox {
+    width: 60%;
+    padding: 0 1;
+}
+#t2i-pane .lora-leaf Input {
     width: 30%;
 }
 #t2i-pane #lora-summary {
@@ -279,6 +347,8 @@ T2I_CSS = """
     margin: 0 1;
     min-width: 20;
     text-style: bold;
+    text-align: center;
+    content-align: center middle;
 }
 #t2i-pane #refresh {
     background: #f59e0b;
@@ -330,11 +400,13 @@ class T2IPane(Vertical):
     _samplers: list[str] = list(FALLBACK_SAMPLERS)
     _schedulers: list[str] = list(FALLBACK_SCHEDULERS)
     _ad_models: list[str] = []
+    _upscalers: list[str] = ["Latent"]  # 默认兜底
     _families: dict[str, str] = {}
     _preset: str = "sd"
     _defaults: dict[str, Any] = {}
     _poll_task: asyncio.Task | None = None
     _gen_task: asyncio.Task | None = None
+    _lora_names: dict[str, str] = {}  # lora-cb-{idx} → 完整 LoRA 名 (含路径)
 
     # ── 组件引用 ──
     output_log: RichLog
@@ -369,10 +441,14 @@ class T2IPane(Vertical):
                             yield Input("2", id="clip-skip", type="integer")
 
                     yield Label(tr("正向提示词 (Prompt)"), classes="sec-label")
-                    yield TextArea(DEFAULT_PROMPT, id="prompt")
+                    with Vertical(classes="prompt-area"):
+                        yield TextArea(DEFAULT_PROMPT, id="prompt")
+                        yield Button(f"{NF.TRASH} {tr('清空')}", id="clear-prompt", classes="clear-btn")
 
                     yield Label(tr("负面提示词 (Negative Prompt)"), classes="sec-label")
-                    yield TextArea(DEFAULT_NEG_PROMPT, id="neg-prompt")
+                    with Vertical(classes="prompt-area"):
+                        yield TextArea(DEFAULT_NEG_PROMPT, id="neg-prompt")
+                        yield Button(f"{NF.TRASH} {tr('清空')}", id="clear-neg", classes="clear-btn")
 
                     yield Label(tr("生成参数"), classes="sec-label")
                     with Horizontal():
@@ -395,7 +471,7 @@ class T2IPane(Vertical):
                         yield Checkbox(tr("启用高清修复"), id="enable-hr")
                         yield Input("2.0", placeholder=tr("放大倍数"), id="hr-scale", type="number")
                     with Horizontal(classes="hr-row"):
-                        yield Select([("Latent", "Latent"), ("ESRGAN_4x", "ESRGAN_4x"), ("R-ESRGAN 4x+", "R-ESRGAN 4x+")], prompt=tr("放大器"), id="hr-upscaler", value="Latent", allow_blank=False)
+                        yield Select([(s, s) for s in self._upscalers], prompt=tr("放大器"), id="hr-upscaler", value="Latent", allow_blank=False)
                         yield Input("0.7", placeholder=tr("降噪强度"), id="denoising", type="number")
 
                 # ── LoRA 选择 (可折叠, 折叠时也显示已选摘要) ──
@@ -418,7 +494,7 @@ class T2IPane(Vertical):
 
             # ────── 右: 输出面板 ──────
             with Vertical(id="output-panel"):
-                yield Button(tr("生成图片  (Ctrl+G)"), id="generate")
+                yield Button(f"{NF.BOLT} {tr('生成图片  (Ctrl+G)')}", id="generate")
                 yield Static(tr("等待连接..."), id="status-display")
 
                 yield Label(tr("配置预设"), classes="panel-title")
@@ -440,9 +516,9 @@ class T2IPane(Vertical):
 
         # ────── 底部按钮栏 ──────
         with Horizontal(id="button-bar"):
-            yield Button(tr("刷新模型 (Ctrl+R)"), id="refresh")
-            yield Button(tr("保存配置 (Ctrl+S)"), id="save-config-bottom")
-            yield Button(tr("退出 (Ctrl+Q)"), id="quit", variant="error")
+            yield Button(f"{NF.REFRESH} {tr('刷新模型 (Ctrl+R)')}", id="refresh")
+            yield Button(f"{NF.SAVE} {tr('保存配置 (Ctrl+S)')}", id="save-config-bottom")
+            yield Button(f"{NF.QUIT} {tr('退出 (Ctrl+Q)')}", id="quit", variant="error")
 
     def _param_cell(self, label: str, value: str, wid: str, ptype: str):
         with Vertical(classes="param-cell"):
@@ -513,7 +589,7 @@ class T2IPane(Vertical):
                     except Exception:
                         pass
 
-                opts, models, modules, loras, samplers, schedulers, ad = await asyncio.gather(
+                opts, models, modules, loras, samplers, schedulers, ad, upscalers = await asyncio.gather(
                     client.get_json("/sdapi/v1/options", {}),
                     client.get_json("/sdapi/v1/sd-models", []),
                     client.get_json("/sdapi/v1/sd-modules", []),
@@ -521,6 +597,7 @@ class T2IPane(Vertical):
                     client.get_json("/sdapi/v1/samplers", []),
                     client.get_json("/sdapi/v1/schedulers", []),
                     client.get_json("/adetailer/v1/ad_model", {}),
+                    client.get_json("/sdapi/v1/upscalers", []),
                 )
 
             self._checkpoints = models or []
@@ -532,6 +609,12 @@ class T2IPane(Vertical):
                 self._schedulers = [s.get("name") for s in schedulers if s.get("name")]
             ad_models = ad.get("ad_model", []) if isinstance(ad, dict) else []
             self._ad_models = [m for m in ad_models if isinstance(m, str) and m]
+            # 放大模型: 从 API 获取实际列表, 兜底保留 "Latent"
+            self._upscalers = ["Latent"]
+            if upscalers and isinstance(upscalers, list):
+                names = [u.get("name", "") for u in upscalers if isinstance(u, dict) and u.get("name")]
+                if names:
+                    self._upscalers = names
             self._text_encoders, self._vaes = self._split_modules(modules)
             self._families = {
                 k.replace("forge_checkpoint_", ""): v
@@ -676,6 +759,8 @@ class T2IPane(Vertical):
     async def _populate_sampler_selects(self) -> None:
         self.query_one("#sampler", Select).set_options([(s, s) for s in self._samplers])
         self.query_one("#scheduler", Select).set_options([(s, s) for s in self._schedulers])
+        # 放大模型: 从 API 获取的实际列表
+        self.query_one("#hr-upscaler", Select).set_options([(s, s) for s in self._upscalers])
 
     async def _populate_adetailer_selects(self) -> None:
         face_models = [m for m in self._ad_models if "face" in m.lower() or "landmark" in m.lower()]
@@ -712,15 +797,99 @@ class T2IPane(Vertical):
             self._update_lora_summary()
             return
         self.lora_info.update(trf("共 {} 个 LoRA, 勾选启用并设置权重", len(lora_list)))
+
+        # ── 保存 id→完整名 映射 (用于后续获取选中 LoRA) ──
+        self._lora_names = {}
+        for i, lora in enumerate(lora_list):
+            name = lora.get("name", "")
+            if name:
+                self._lora_names[str(i)] = name
+
+        # ── 按目录路径构建树形结构 ──
+        # LoRA name 可能包含路径分隔符 (如 "anime/style/lora_name")
+        # 将同名路径的 LoRA 分组到嵌套 Collapsible 中
+        tree: dict[str, Any] = {}  # 嵌套字典: folder -> {subfolder -> ... -> [lora_items]}
+        root_loras: list[tuple[int, str]] = []  # 根级 LoRA (无路径分隔)
+
         for i, lora in enumerate(lora_list):
             name = lora.get("name", "")
             if not name:
                 continue
+            # 统一路径分隔符
+            clean_name = name.replace("\\", "/")
+            if "/" in clean_name:
+                parts = clean_name.split("/")
+                folder_path = parts[:-1]
+                lora_display = parts[-1]
+                # 在 tree 中创建嵌套结构
+                current = tree
+                for part in folder_path:
+                    if part not in current:
+                        current[part] = {}
+                    current = current[part]
+                if "_loras" not in current:
+                    current["_loras"] = []
+                current["_loras"].append((i, name, lora_display))
+            else:
+                root_loras.append((i, name))
+
+        # ── 递归渲染树形结构 ──
+        async def _render_folder(folder_name: str, subtree: dict, depth: int) -> Collapsible:
+            """渲染一个文件夹 (Collapsible), 内含子文件夹和 LoRA 叶子."""
+            col = Collapsible(
+                title=f"📁 {folder_name}",
+                collapsed=(depth >= 1),  # 深层默认折叠
+                classes="lora-folder",
+            )
+            # 先挂载 Collapsible 到父容器
+            # 子内容需要在 compose 后挂载
+            return col
+
+        async def _build_folder_content(container: Vertical, subtree: dict, depth: int) -> None:
+            """向 container 中挂载子文件夹和 LoRA 叶子."""
+            # 先渲染子文件夹 (排序)
+            for folder_name in sorted(k for k in subtree if k != "_loras"):
+                sub = subtree[folder_name]
+            col = Collapsible(
+                title=f"{NF.FOLDER} {folder_name}",
+                collapsed=(depth >= 1),
+                classes="lora-folder",
+            )
+            await container.mount(col)
+            # Collapsible 的内容容器
+            inner = Vertical()
+            await col.mount(inner)
+            await _build_folder_content(inner, sub, depth + 1)
+
+            # 再渲染当前文件夹的 LoRA 叶子
+            for idx, full_name, display_name in subtree.get("_loras", []):
+                row = Horizontal(classes="lora-leaf")
+                cb = Checkbox(display_name, id=f"lora-cb-{idx}")
+                wt = Input("1.0", placeholder="权重", id=f"lora-wt-{idx}", type="number")
+                await container.mount(row)
+                await row.mount(cb, wt)
+
+        # 渲染根级文件夹
+        for folder_name in sorted(k for k in tree if k != "_loras"):
+            sub = tree[folder_name]
+            col = Collapsible(
+                title=f"{NF.FOLDER} {folder_name}",
+                collapsed=False,  # 根级文件夹默认展开
+                classes="lora-folder",
+            )
+            await self.lora_container.mount(col)
+            inner = Vertical()
+            await col.mount(inner)
+            await _build_folder_content(inner, sub, 1)
+
+        # 渲染根级 LoRA (无文件夹)
+        for idx, name in root_loras:
             row = Horizontal(classes="lora-row")
-            cb = Checkbox(name, id=f"lora-cb-{i}")
-            wt = Input("1.0", placeholder="权重", id=f"lora-wt-{i}", type="number")
+            cb = Checkbox(name, id=f"lora-cb-{idx}")
+            wt = Input("1.0", placeholder="权重", id=f"lora-wt-{idx}", type="number")
             await self.lora_container.mount(row)
             await row.mount(cb, wt)
+
         self._update_lora_summary()
 
     def _update_lora_summary(self) -> None:
@@ -787,17 +956,23 @@ class T2IPane(Vertical):
             except Exception:
                 pass
 
-        def set_select(wid: str, key: str) -> None:
+        def set_select(wid: str, key: str, fallback_first: bool = False) -> None:
+            """恢复 Select 的值; fallback_first=True 时若值不存在则选第一个可用项."""
             try:
                 val = cfg.get(key)
-                if not val:
-                    return
                 sel = self.query_one(wid, Select)
-                target = str(val)
-                for _, opt in sel._options:
-                    if str(opt).lower() == target.lower():
-                        sel.value = opt
-                        return
+                if val:
+                    target = str(val)
+                    for _, opt in sel._options:
+                        if str(opt).lower() == target.lower():
+                            sel.value = opt
+                            return
+                # 值不存在或为空: 若要求回退, 选第一个非空选项
+                if fallback_first:
+                    for _, opt in sel._options:
+                        if str(opt):
+                            sel.value = opt
+                            return
             except Exception:
                 pass
 
@@ -817,11 +992,12 @@ class T2IPane(Vertical):
             ("#clip-skip", "clip_skip"), ("#hr-scale", "hr_scale"), ("#denoising", "denoising"),
         ):
             set_input(wid, key)
-        set_select("#sampler", "sampler")
-        set_select("#scheduler", "scheduler")
-        set_select("#checkpoint", "checkpoint")
-        set_select("#text-encoder", "text_encoder")
-        set_select("#vae", "vae")
+        set_select("#sampler", "sampler", fallback_first=True)
+        set_select("#scheduler", "scheduler", fallback_first=True)
+        # 模型类: 保存的值不存在时回退到第一个可用项
+        set_select("#checkpoint", "checkpoint", fallback_first=True)
+        set_select("#text-encoder", "text_encoder", fallback_first=True)
+        set_select("#vae", "vae", fallback_first=True)
         set_select("#hr-upscaler", "hr_upscaler")
 
         try:
@@ -831,16 +1007,19 @@ class T2IPane(Vertical):
 
         try:
             loras = cfg.get("loras", [])
-            for row in self.lora_container.children:
-                if not isinstance(row, Horizontal):
-                    continue
-                cb = row.query_one(Checkbox)
-                wt = row.query_one(Input)
-                name = str(cb.label)
+            # 通过 _lora_names 映射查找对应的 Checkbox
+            for idx_str, full_name in self._lora_names.items():
+                cb_id = f"lora-cb-{idx_str}"
+                wt_id = f"lora-wt-{idx_str}"
                 for lora_name, weight in loras:
-                    if str(lora_name) == name:
-                        cb.value = True
-                        wt.value = str(weight)
+                    if str(lora_name) == full_name:
+                        try:
+                            cb = self.lora_container.query_one(f"#{cb_id}", Checkbox)
+                            wt = self.lora_container.query_one(f"#{wt_id}", Input)
+                            cb.value = True
+                            wt.value = str(weight)
+                        except Exception:
+                            pass
                         break
         except Exception:
             pass
@@ -986,6 +1165,16 @@ class T2IPane(Vertical):
             self.action_save_config()
         elif btn == "quit":
             self.action_quit()
+        elif btn == "clear-prompt":
+            try:
+                self.query_one("#prompt", TextArea).text = ""
+            except Exception:
+                pass
+        elif btn == "clear-neg":
+            try:
+                self.query_one("#neg-prompt", TextArea).text = ""
+            except Exception:
+                pass
 
     def action_generate(self) -> None:
         self._gen_task = asyncio.create_task(self._run_generation())
@@ -1194,22 +1383,33 @@ class T2IPane(Vertical):
         return ""
 
     def _get_selected_loras(self) -> list[tuple[str, float]]:
+        """递归查找所有选中的 LoRA (支持嵌套在 Collapsible 文件夹中).
+
+        注意: Checkbox 的 label 是显示名 (可能截断路径), 但 id 编码了原始索引,
+        我们通过 _lora_names 字典保存 id→完整名 映射。
+        """
         result: list[tuple[str, float]] = []
-        for child in self.lora_container.children:
-            if not isinstance(child, Horizontal):
+        # 查找 lora_container 内所有 lora-cb-* Checkbox
+        try:
+            checkboxes = self.lora_container.query(".lora-leaf Checkbox, .lora-row Checkbox")
+        except Exception:
+            checkboxes = []
+        for cb in checkboxes:
+            if not cb.value:
                 continue
-            try:
-                cb = child.query_one(Checkbox)
-            except Exception:
-                continue  # 行尚未挂载完成, 跳过
-            if cb.value:
+            # 从 id 提取索引, 查找完整名
+            if cb.id and cb.id.startswith("lora-cb-"):
+                idx_str = cb.id[len("lora-cb-"):]
+                name = self._lora_names.get(idx_str, str(cb.label))
+            else:
                 name = str(cb.label)
-                wt_inp = child.query_one(Input)
-                try:
-                    weight = float(wt_inp.value)
-                except (ValueError, TypeError):
-                    weight = 1.0
-                result.append((name, weight))
+            # 查找同一行的 Input 权重
+            try:
+                wt_inp = cb.parent.query_one(Input)
+                weight = float(wt_inp.value)
+            except (ValueError, TypeError, Exception):
+                weight = 1.0
+            result.append((name, weight))
         return result
 
     async def _poll_progress(self, client: httpx.AsyncClient) -> None:
