@@ -53,6 +53,7 @@ from TUI import (
     ImagePreview,
     OUTPUT_DIR,
     OUTPUT_FORMAT,
+    PIL_FORMAT,
     SDClient,
     SD_WEBUI_URL,
     SplashScreen,
@@ -703,7 +704,7 @@ class I2IPane(Vertical):
                         image = image.convert("RGB")
                 filename = f"i2i_{timestamp}_seed{seed_used}_{i + 1}.{ext}"
                 filepath = os.path.join(OUTPUT_DIR, filename)
-                image.save(filepath, format=ext.upper())
+                image.save(filepath, format=PIL_FORMAT)
                 self.output_log.write(f"  [green]{tr('图片')} {i + 1}: {filepath}[/]")
                 if i == 0:
                     self.output_preview.set_image(image)

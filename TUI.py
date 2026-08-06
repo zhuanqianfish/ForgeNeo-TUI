@@ -89,6 +89,16 @@ SD_WEBUI_URL = ENV.get("SD_WEBUI_URL", "http://127.0.0.1:7860").rstrip("/")
 API_BASE = f"{SD_WEBUI_URL}/sdapi/v1"
 OUTPUT_DIR = ENV.get("OUTPUT_DIR", "outputs")
 OUTPUT_FORMAT = ENV.get("OUTPUT_FORMAT", "png").lower().lstrip(".")
+# PIL save() 需要的格式名称映射 (jpg→JPEG, jpeg→JPEG, 其余大写即可)
+_FORMAT_MAP: dict[str, str] = {
+    "jpg": "JPEG",
+    "jpeg": "JPEG",
+    "png": "PNG",
+    "webp": "WEBP",
+    "gif": "GIF",
+    "bmp": "BMP",
+}
+PIL_FORMAT = _FORMAT_MAP.get(OUTPUT_FORMAT, OUTPUT_FORMAT.upper())
 CONFIG_DIR = "configs"
 DEFAULT_CONFIG = "t2i_config.json"
 # 记住上次运行参数: 退出/生成后写入, 下次启动时自动恢复

@@ -58,6 +58,7 @@ from TUI import (
     LAST_CONFIG,
     OUTPUT_DIR,
     OUTPUT_FORMAT,
+    PIL_FORMAT,
     RESOLUTIONS,
     SDClient,
     SD_WEBUI_URL,
@@ -1268,7 +1269,7 @@ class T2IPane(Vertical):
                         image = image.convert("RGB")
                 filename = f"{timestamp}_seed{seed_used}_{i + 1}.{ext}"
                 filepath = os.path.join(OUTPUT_DIR, filename)
-                image.save(filepath, format=ext.upper())
+                image.save(filepath, format=PIL_FORMAT)
                 self.output_log.write(f"  [green]{tr('图片')} {i + 1}: {filepath}[/]")
                 if preview is not None and i == 0:
                     preview.set_image(image)
