@@ -1,0 +1,3 @@
+outputs/*
+configs/*
+!configs/t2i_config_default.json

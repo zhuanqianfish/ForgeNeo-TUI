@@ -1,0 +1,30 @@
+{
+  "prompt": "a beautiful girl walking in a garden, cherry blossoms, spring, soft lighting, photorealistic, 8k, highly detailed",
+  "negative_prompt": "ugly, blurry, low quality, deformed, bad anatomy, disfigured, watermark, text",
+  "steps": "10",
+  "cfg_scale": "1",
+  "dcfg_scale": "3.0",
+  "sigma_shift": "3",
+  "seed": "-1",
+  "n_iter": "1",
+  "batch_size": "1",
+  "width": "1024",
+  "height": "1024",
+  "sampler": "ER SDE",
+  "scheduler": "beta",
+  "checkpoint": "anima_turboV10.safetensors",
+  "text_encoder": "qwen_3_06b_base.safetensors",
+  "vae": "qwen_image_vae.safetensors",
+  "clip_skip": "2",
+  "enable_hr": false,
+  "hr_scale": "2.0",
+  "hr_upscaler": "Latent",
+  "denoising": "0.7",
+  "adetailer": {
+    "face_enabled": false,
+    "face_model": "face_yolov8n.pt",
+    "hand_enabled": false,
+    "hand_model": "hand_yolov8n.pt"
+  },
+  "loras": []
+}

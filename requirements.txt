@@ -1,0 +1,5 @@
+# ForgeUI Neo TUI — Python dependencies
+# Python 3.10+ required (tested on 3.11)
+textual>=8.2.0
+httpx>=0.24.0
+Pillow>=10.0.0
