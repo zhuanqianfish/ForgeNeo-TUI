@@ -680,12 +680,453 @@ def pick_image_file() -> Optional[str]:
 
 
 # ════════════════════════════════════════════════════════════
+# 启动 Logo (ASCII 艺术字) — "MoYu ForgeNeo-TUI"
+# ════════════════════════════════════════════════════════════
+
+_LOGO_ART: dict[str, list[str]] = {
+    "M": ["███╗   ███╗", "████╗ ████║", "██╔████╔██║", "██║╚██╔╝██║", "██║ ╚═╝ ██║", "╚═╝     ╚═╝"],
+    "o": [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "Y": ["██╗   ██╗", "╚██╗ ██╔╝", " ╚████╔╝ ", "  ╚██╔╝  ", "   ██║   ", "   ╚═╝   "],
+    "u": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "F": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "██║     ", "╚═╝     "],
+    "r": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"],
+    "g": [" ██████╗ ", "██╔════╝ ", "██║  ███╗", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    "e": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
+    "N": ["███╗   ██╗", "████╗  ██║", "██╔██╗ ██║", "██║╚██╗██║", "██║ ╚████║", "╚═╝  ╚═══╝"],
+    "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
+    "I": ["██╗", "██║", "██║", "██║", "██║", "╚═╝"],
+    "-": ["     ", " ███ ", " ═══ ", "     ", "     ", "     "],
+    " ": ["     ", "     ", "     ", "     ", "     ", "     "],
+}
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def render_logo_word(word: str) -> list[str]:
+    """把单词渲染成 6 行 ASCII 艺术字."""
+    arts = [_LOGO_ART.get(c, _LOGO_ART[" "]) for c in word]
+    lines: list[str] = []
+    for i in range(6):
+        lines.append(" ".join(ch[i] for ch in arts).rstrip())
+    return lines
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    try:
+        h = hex_color.lstrip("#")
+        return tuple(int(h[i : i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        return (34, 211, 238)
+
+
+def _lerp(a: tuple, b: tuple, t: float) -> tuple:
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def build_logo_text(colors: list[str] | None = None) -> "RichText":
+    """构建带垂直渐变色的 Logo 文本."""
+    colors = colors or ["#22d3ee", "#a78bfa", "#f472b6"]
+    rgb = [_hex_to_rgb(c) for c in colors] or [(34, 211, 238)]
+    lines = render_logo_word("MoYu ForgeNeo-TUI")
+    text = RichText()
+    n = len(lines)
+    for idx, line in enumerate(lines):
+        # 在颜色列表中插值 (按行渐变)
+        t = idx / max(1, n - 1) * (len(rgb) - 1)
+        i0 = int(t)
+        i1 = min(i0 + 1, len(rgb) - 1)
+        c = _lerp(rgb[i0], rgb[i1], t - i0)
+        text.append(line + "\n", style=Style(color=Color.from_rgb(*c)))
+    return text
+
+
+# ════════════════════════════════════════════════════════════
+# 风格配置文件 (configs/style.json) + .env 覆盖
+# 可配置: 字体名 / 颜色 / 界面缩放等级 / 启动画面 / 半透明背景图
+# ════════════════════════════════════════════════════════════
+
+_STYLE_CACHE: dict | None = None
+
+
+def _style_from_env(key: str) -> str | None:
+    """读取配置: os.environ 优先 (便于测试覆盖), 其次 .env 文件."""
+    if key in os.environ:
+        return os.environ.get(key)
+    return ENV.get(key)
+
+
+def get_style_config() -> dict:
+    """读取风格配置 (style.json + .env + 环境变量), 结果缓存."""
+    global _STYLE_CACHE
+    if _STYLE_CACHE is not None:
+        return _STYLE_CACHE
+    cfg: dict = {
+        "logo": {"enabled": True, "colors": ["#22d3ee", "#a78bfa", "#f472b6"]},
+        "splash": {"enabled": True, "seconds": 2.5},
+        "font": {"name": "", "file": ""},
+        "ui": {
+            "scale": 1.0,
+            "accent": "#22d3ee",
+            "background": "#0b1220",
+            "panel": "#0f1626",
+            "alpha": 60,
+            "text": "#e2e8f0",
+        },
+        "background_image": {"path": "", "dim": 0.25},
+    }
+    # 1. 读取 style.json: STYLE_CONFIG 指定 > configs/style.json > ./style.json (第一个存在的生效)
+    candidates: list[str] = []
+    env_style = _style_from_env("STYLE_CONFIG")
+    if env_style:
+        candidates.append(env_style)
+    candidates.extend([os.path.join("configs", "style.json"), os.path.join(".", "style.json")])
+    for style_path in candidates:
+        try:
+            with open(os.path.join(ROOT_DIR, style_path), encoding="utf-8") as f:
+                data = json.load(f)
+            for sec, d in data.items():
+                if sec in cfg and isinstance(d, dict):
+                    cfg[sec].update({k: v for k, v in d.items() if v is not None})
+            break
+        except Exception:
+            continue
+
+    # 2. .env / 环境变量覆盖
+    def _flag(key: str, sec: str, field: str, default: bool) -> None:
+        v = _style_from_env(key)
+        if v is not None:
+            cfg[sec][field] = v.lower() not in ("0", "false", "no", "off")
+
+    def _num(key: str, sec: str, field: str) -> None:
+        v = _style_from_env(key)
+        if v is not None:
+            try:
+                cfg[sec][field] = float(v)
+            except ValueError:
+                pass
+
+    _flag("SPLASH_ENABLED", "splash", "enabled", True)
+    _num("SPLASH_SECONDS", "splash", "seconds")
+    _flag("LOGO_ENABLED", "logo", "enabled", True)
+    v = _style_from_env("LOGO_COLORS")
+    if v:
+        cfg["logo"]["colors"] = [c.strip() for c in v.split(",") if c.strip()]
+    v = _style_from_env("FONT_NAME")
+    if v is not None:
+        cfg["font"]["name"] = v
+    v = _style_from_env("FONT_FILE")
+    if v is not None:
+        cfg["font"]["file"] = v
+    _num("UI_SCALE", "ui", "scale")
+    v = _style_from_env("ACCENT_COLOR")
+    if v:
+        cfg["ui"]["accent"] = v
+    v = _style_from_env("BACKGROUND_COLOR")
+    if v:
+        cfg["ui"]["background"] = v
+    v = _style_from_env("PANEL_COLOR")
+    if v:
+        cfg["ui"]["panel"] = v
+    _num("PANEL_ALPHA", "ui", "alpha")
+    v = _style_from_env("TEXT_COLOR")
+    if v:
+        cfg["ui"]["text"] = v
+    v = _style_from_env("BACKGROUND_IMAGE")
+    if v is not None:
+        cfg["background_image"]["path"] = v
+    _num("BACKGROUND_DIM", "background_image", "dim")
+    _STYLE_CACHE = cfg
+    return cfg
+
+
+def compute_css_variables() -> dict[str, str]:
+    """根据风格配置生成 Textual CSS 变量 (颜色 + 缩放后的尺寸)."""
+    cfg = get_style_config()
+    ui = cfg["ui"]
+    scale = max(0.8, min(1.25, float(ui.get("scale", 1.0))))
+    return {
+        "accent": ui.get("accent", "#22d3ee"),
+        "bg": ui.get("background", "#0b1220"),
+        "panel": ui.get("panel", "#0f1626"),
+        "alpha": f"{int(ui.get('alpha', 60))}%",
+        "text": ui.get("text", "#e2e8f0"),
+        # 界面缩放等级 -> 预计算尺寸
+        "pad": str(max(0, int(1 * scale))),
+        "pad2": str(max(0, int(2 * scale))),
+        "prompt_h": str(max(2, int(6 * scale))),
+        "neg_h": str(max(1, int(3 * scale))),
+        "preview_h": str(max(4, int(12 * scale))),
+        "i2i_preview_h": str(max(6, int(22 * scale))),
+        "i2i_canvas_h": str(max(4, int(10 * scale))),
+        "tabs_h": "1fr",
+    }
+
+
+def _font_family_from_file(path: str) -> str:
+    """尽力从 TTF/OTF/TTC 字体文件中解析字体族名 (name 表, NameID=1)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        if data[:4] == b"ttcf":  # TrueType Collection: 取第一个字体
+            num_fonts = int.from_bytes(data[8:12], "big")
+            if num_fonts < 1:
+                raise ValueError("empty TTC")
+            off = int.from_bytes(data[12:16], "big")
+        else:
+            off = 0
+        num_tables = int.from_bytes(data[off + 4 : off + 6], "big")
+        for i in range(num_tables):
+            rec = off + 12 + i * 16
+            tag = data[rec : rec + 4]
+            t_off = int.from_bytes(data[rec + 8 : rec + 12], "big")
+            if tag == b"name":
+                return _parse_name_table(data, t_off)
+        raise ValueError("no name table")
+    except Exception:
+        return os.path.splitext(os.path.basename(path))[0]
+
+
+def _parse_name_table(data: bytes, off: int) -> str:
+    count = int.from_bytes(data[off + 2 : off + 4], "big")
+    str_off = off + int.from_bytes(data[off + 4 : off + 6], "big")
+    best: tuple[int, str] | None = None
+    for i in range(count):
+        rec = off + 6 + i * 12
+        platform = int.from_bytes(data[rec : rec + 2], "big")
+        language = int.from_bytes(data[rec + 4 : rec + 6], "big")
+        name_id = int.from_bytes(data[rec + 6 : rec + 8], "big")
+        length = int.from_bytes(data[rec + 8 : rec + 10], "big")
+        n_off = str_off + int.from_bytes(data[rec + 10 : rec + 12], "big")
+        if name_id != 1:
+            continue
+        raw = data[n_off : n_off + length]
+        fam = ""
+        for codec in ("utf-16-be", "utf-8"):
+            try:
+                fam = raw.decode(codec).strip("\x00 ")
+                break
+            except Exception:
+                continue
+        if not fam:
+            continue
+        score = 3 if (platform == 3 and language == 0x409) else (2 if platform == 3 else 1)
+        if best is None or score > best[0]:
+            best = (score, fam)
+    return best[1] if best else ""
+
+
+def _install_font_file(path: str) -> str | None:
+    """把字体文件安装到当前用户的字体目录并注册, 返回字体族名; 失败返回 None."""
+    if not os.path.exists(path):
+        return None
+    family = _font_family_from_file(path)
+    if not family:
+        return None
+    try:
+        import shutil
+
+        if sys.platform == "win32":
+            fonts_dir = os.path.join(
+                os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
+                "Microsoft", "Windows", "Fonts",
+            )
+            os.makedirs(fonts_dir, exist_ok=True)
+            dest = os.path.join(fonts_dir, os.path.basename(path))
+            if os.path.abspath(path).lower() != os.path.abspath(dest).lower():
+                shutil.copy2(path, dest)
+            import winreg  # type: ignore
+
+            suffix = "(TrueType)" if os.path.splitext(path)[1].lower() == ".ttf" else "(OpenType)"
+            with winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+            ) as key:
+                winreg.SetValueEx(key, f"{family} {suffix}", 0, winreg.REG_SZ, dest)
+        elif sys.platform == "darwin":
+            fonts_dir = os.path.join(os.path.expanduser("~"), "Library", "Fonts")
+            os.makedirs(fonts_dir, exist_ok=True)
+            shutil.copy2(path, os.path.join(fonts_dir, os.path.basename(path)))
+        else:  # Linux / BSD
+            fonts_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "fonts")
+            os.makedirs(fonts_dir, exist_ok=True)
+            shutil.copy2(path, os.path.join(fonts_dir, os.path.basename(path)))
+            try:
+                import subprocess
+
+                subprocess.run(["fc-cache", "-f"], capture_output=True, timeout=30)
+            except Exception:
+                pass
+        return family
+    except Exception:
+        return None
+
+
+def _apply_terminal_font() -> None:
+    """设置终端字体 (尽力而为).
+
+    优先级: FONT_FILE (自定义字体文件, 自动安装到系统) > FONT_NAME.
+    通过 OSC 50 转义序列切换字体, 仅支持该序列的终端生效
+    (xterm/mintty/kitty 等; Windows Terminal 需在设置中手动配置字体).
+    """
+    cfg = get_style_config()["font"]
+    name = str(cfg.get("name", "") or "")
+    file_path = str(cfg.get("file", "") or "")
+    if file_path:
+        p = file_path if os.path.isabs(file_path) else os.path.join(ROOT_DIR, file_path)
+        fam = _install_font_file(p)
+        if fam:
+            name = fam
+    if not name:
+        return
+    try:
+        sys.stdout.write(f"\x1b]50;{name}\x07")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+# ════════════════════════════════════════════════════════════
+# 启动画面 (Splash) + 半透明背景图
+# ════════════════════════════════════════════════════════════
+
+
+class SplashScreen(Screen):
+    """启动 Logo 画面: 自动消失, 按任意键可跳过."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "跳过"),
+        Binding("q", "dismiss", "跳过"),
+        Binding("space", "dismiss", "跳过"),
+        Binding("enter", "dismiss", "跳过"),
+    ]
+
+    def __init__(self, seconds: float = 2.5):
+        super().__init__()
+        self._seconds = seconds
+
+    def _auto_close(self) -> None:
+        self.dismiss()  # 不返回 AwaitComplete, 避免被回调机制 await
+
+    def on_mount(self) -> None:
+        self.set_timer(self._seconds, self._auto_close)
+
+    def on_click(self, event: Any) -> None:
+        self.dismiss()
+
+    def compose(self) -> ComposeResult:
+        cfg = get_style_config()
+        logo = build_logo_text(cfg["logo"].get("colors"))
+        with Vertical(id="splash-container"):
+            yield Static(logo, id="splash-logo")
+            yield Label("ForgeUI Neo TUI  \u2014  " + trf("文生图 / 图生图"), id="splash-sub")
+            yield Label(tr("按任意键继续 ..."), id="splash-hint")
+
+
+def _render_bg(img: Image.Image, width: int, height: int, dim: float) -> "RichText":
+    """把背景图缩放到终端尺寸并压暗, 生成半透明背景 Text."""
+    try:
+        img = img.convert("RGB")
+        w, h = img.size
+        nw = max(1, width)
+        nh = max(1, height)
+        scale = min(nw / w, (nh * 2) / h)
+        scale = min(scale, 4.0)  # 允许适度放大铺满, 避免小图太小
+        rw = max(1, int(w * scale))
+        rh = max(1, int(h * scale))
+        img = img.resize((rw, rh * 2), Image.LANCZOS)
+        px = img.load()
+        f = max(0.0, min(1.0, dim))
+        text = RichText()
+        for y in range(0, rh * 2, 2):
+            for x in range(rw):
+                top = px[x, y]
+                bottom = px[x, y + 1] if y + 1 < rh * 2 else (0, 0, 0)
+                text.append(
+                    "\u2580",
+                    style=Style(
+                        color=Color.from_rgb(int(top[0] * f), int(top[1] * f), int(top[2] * f)),
+                        bgcolor=Color.from_rgb(int(bottom[0] * f), int(bottom[1] * f), int(bottom[2] * f)),
+                    ),
+                )
+            text.append("\n")
+        return text
+    except Exception:
+        return RichText("")
+
+
+class BackgroundImage(Static):
+    """全屏半透明背景图: 作为 App 首个子节点渲染在最底层."""
+
+    def __init__(self, **kw: Any):
+        super().__init__("", **kw)
+        self._dim = 0.25
+        self._img: Image.Image | None = None
+        cfg = get_style_config()["background_image"]
+        try:
+            self._dim = float(cfg.get("dim", 0.25))
+        except (ValueError, TypeError):
+            self._dim = 0.25
+        path = cfg.get("path", "")
+        if path:
+            p = path if os.path.isabs(path) else os.path.join(ROOT_DIR, path)
+            try:
+                self._img = Image.open(p).convert("RGB")
+            except Exception:
+                self._img = None
+
+    def _redraw(self) -> None:
+        if self._img is None:
+            return
+        try:
+            size = self.screen.size
+            self.update(_render_bg(self._img, size.width, size.height, self._dim))
+        except Exception:
+            pass
+
+    def on_mount(self) -> None:
+        self._redraw()
+
+    def on_resize(self, event: Any) -> None:
+        self._redraw()
+
+
+# ════════════════════════════════════════════════════════════
 # 共享基础 CSS (App 层)
 # ════════════════════════════════════════════════════════════
 
 APP_CSS = """
 Screen {
-    background: #0b1220;
+    background: $bg;
+}
+
+/* ── 半透明背景图 (App 首个子节点, 渲染在最底层) ── */
+#bg-image {
+    width: 100%;
+    height: 100%;
+}
+
+/* ── 启动画面 (Splash) ── */
+#splash-container {
+    width: 100%;
+    height: 100%;
+    align: center middle;
+    background: $bg;
+}
+#splash-logo {
+    width: auto;
+    height: auto;
+    text-align: center;
+}
+#splash-sub {
+    color: $accent;
+    text-style: bold;
+    text-align: center;
+    margin-top: 1;
+}
+#splash-hint {
+    color: #64748b;
+    text-align: center;
+    margin-top: 1;
 }
 
 Header {
@@ -702,10 +1143,10 @@ Footer {
 Input {
     border: tall #334155;
     background: #0d1526;
-    color: #e2e8f0;
+    color: $text;
 }
 Input:focus {
-    border: tall #22d3ee;
+    border: tall $accent;
 }
 Select {
     margin-bottom: 1;
@@ -715,13 +1156,13 @@ TextArea {
     border: solid #334155;
     background: #0d1526;
     padding: 0 1;
-    color: #e2e8f0;
+    color: $text;
 }
 TextArea:focus {
-    border: solid #22d3ee;
+    border: solid $accent;
 }
 Checkbox {
-    color: #e2e8f0;
+    color: $text;
 }
 Button {
     background: #1e293b;
@@ -736,18 +1177,18 @@ Button:disabled {
     color: #64748b;
 }
 ProgressBar {
-    color: #22d3ee;
+    color: $accent;
     background: #1e293b;
 }
 RichLog {
-    color: #cbd5e1;
+    color: $text;
 }
 ScrollableContainer {
     scrollbar-size: 1 1;
-    scrollbar-color: #22d3ee #0f172a;
+    scrollbar-color: $accent #0f172a;
 }
 .sec-label {
-    color: #7dd3fc;
+    color: $accent;
     text-style: bold;
     margin-top: 1;
 }
@@ -778,12 +1219,12 @@ ImagePreview {
     content-align: center middle;
 }
 ImagePreview:hover {
-    border: solid #22d3ee;
+    border: solid $accent;
 }
 #fs-container {
     width: 100%;
     height: 100%;
-    background: #0b1220 95%;
+    background: $bg 95%;
 }
 #fs-header {
     height: 3;
@@ -836,7 +1277,26 @@ class TUIApp(_ClipboardMixin, App[None]):
             type(self).CSS = APP_CSS + T2I_CSS + I2I_CSS
         super().__init__(*args, **kwargs)
 
+    def get_css_variables(self) -> dict[str, str]:
+        variables = super().get_css_variables()
+        variables.update(compute_css_variables())
+        return variables
+
+    def on_mount(self) -> None:
+        _apply_terminal_font()
+        cfg = get_style_config()
+        if cfg["splash"].get("enabled", True) and cfg["logo"].get("enabled", True):
+            try:
+                self.call_after_refresh(
+                    lambda: self.push_screen(SplashScreen(float(cfg["splash"].get("seconds", 2.5))))
+                )
+            except Exception:
+                pass
+
     def compose(self) -> ComposeResult:
+        cfg = get_style_config()
+        if cfg["background_image"].get("path"):
+            yield BackgroundImage(id="bg-image")
         yield Header(show_clock=True)
         with TabbedContent(initial="tab-t2i"):
             with TabPane(tr("文生图"), id="tab-t2i"):

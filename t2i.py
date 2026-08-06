@@ -53,14 +53,19 @@ from TUI import (
     DEFAULT_PROMPT,
     FALLBACK_SAMPLERS,
     FALLBACK_SCHEDULERS,
+    BackgroundImage,
     ImagePreview,
     LAST_CONFIG,
     OUTPUT_DIR,
     RESOLUTIONS,
     SDClient,
     SD_WEBUI_URL,
+    SplashScreen,
     _ClipboardMixin,
+    _apply_terminal_font,
     _pick_driver_class,
+    compute_css_variables,
+    get_style_config,
     tr,
     trf,
 )
@@ -101,8 +106,8 @@ T2I_CSS = """
 
 /* ── 主参数组 (模型 + 提示词 + 生成参数 合并分组) ── */
 #t2i-pane #t2i-group {
-    border: round #22d3ee 45%;
-    background: #0f1626 60%;
+    border: round $accent 45%;
+    background: $panel $alpha;
     padding: 1;
     margin: 1 0 1 0;
     height: auto;
@@ -111,17 +116,17 @@ T2I_CSS = """
     height: auto;
 }
 #t2i-pane #prompt {
-    height: 6;
+    height: $prompt_h;
 }
 #t2i-pane #neg-prompt {
-    height: 3;
+    height: $neg_h;
 }
 
 /* ── 可折叠分区 (LoRA / ADetailer) ── */
 #t2i-pane Collapsible {
     margin: 0 0 1 0;
     border: round #334155;
-    background: #0f1626 60%;
+    background: $panel $alpha;
 }
 #t2i-pane CollapsibleTitle {
     color: #e2e8f0;
@@ -249,7 +254,7 @@ T2I_CSS = """
     text-style: italic;
 }
 #t2i-pane #t2i-preview {
-    height: 12;
+    height: $preview_h;
     margin-top: 1;
 }
 #t2i-pane #output-log {
@@ -1305,7 +1310,26 @@ class T2IApp(_ClipboardMixin, App[None]):
 
     CSS = APP_CSS + T2I_CSS
 
+    def get_css_variables(self) -> dict[str, str]:
+        variables = super().get_css_variables()
+        variables.update(compute_css_variables())
+        return variables
+
+    def on_mount(self) -> None:
+        _apply_terminal_font()
+        cfg = get_style_config()
+        if cfg["splash"].get("enabled", True) and cfg["logo"].get("enabled", True):
+            try:
+                self.call_after_refresh(
+                    lambda: self.push_screen(SplashScreen(float(cfg["splash"].get("seconds", 2.5))))
+                )
+            except Exception:
+                pass
+
     def compose(self) -> ComposeResult:
+        cfg = get_style_config()
+        if cfg["background_image"].get("path"):
+            yield BackgroundImage(id="bg-image")
         yield Header(show_clock=True)
         yield T2IPane(id="t2i-pane")
         yield Footer()

@@ -158,6 +158,80 @@ The footer mirrors these bindings (`^g`, `^r`, `^s`, `^p`, `^q`).
 | `LANG` | *(auto)* | `zh` or `en` |
 | `SD_WEBUI_URL` | `http://127.0.0.1:7860` | WebUI API base URL |
 | `OUTPUT_DIR` | `outputs` | Output directory |
+| `STYLE_CONFIG` | `configs/style.json` | Path to the style configuration file |
+| `SPLASH_ENABLED` / `SPLASH_SECONDS` | `true` / `2.5` | Show the ASCII logo splash screen on startup (any key skips) |
+| `LOGO_COLORS` / `LOGO_ENABLED` | gradient / `true` | Startup logo gradient colors / whether to show it |
+| `FONT_NAME` | *(empty)* | Terminal font name, applied best-effort via OSC 50 (only terminals that support it) |
+| `UI_SCALE` | `1.0` | UI scale level (`0.8`–`1.25`; affects prompt heights, previews, paddings) |
+| `ACCENT_COLOR` / `BACKGROUND_COLOR` | `#22d3ee` / `#0b1220` | Accent and background colors |
+| `PANEL_COLOR` / `PANEL_ALPHA` | `#0f1626` / `60` | Panel color and opacity (%) |
+| `TEXT_COLOR` | `#e2e8f0` | Base text color |
+| `BACKGROUND_IMAGE` | *(empty)* | Optional semi-transparent background image path (shown behind the UI) |
+| `BACKGROUND_DIM` | `0.25` | Background dimming factor (`0.05`–`1.0`; lower = darker, keeps text readable) |
+
+### Theme & Style
+
+The visual style is configurable through a JSON style file or the `.env` keys above:
+
+- Copy `style.example.json` to `configs/style.json` and edit — it controls the
+  startup logo/splash, font name, UI scale, colors, and background image.
+- Environment variables (`.env` or system) take precedence over the JSON file.
+- **Startup splash:** a full-width gradient "MoYu ForgeNeo-TUI" ASCII logo is
+  shown on launch and auto-dismisses after `SPLASH_SECONDS` (or on any key).
+- **Semi-transparent background image:** set `BACKGROUND_IMAGE` to an image path;
+  it is dimmed by `BACKGROUND_DIM` and rendered behind the UI (panels with
+  transparency let it show through).
+- **Font:** `FONT_NAME` is applied best-effort through OSC 50 — only terminals
+  implementing that escape sequence will change font.
+- **UI scale:** `UI_SCALE` scales prompt editors, previews, and paddings. (The
+  terminal font itself cannot be resized by the app.)
+
+### Using a custom font
+
+Two ways to bring your own font:
+
+**1. Font file (recommended) — `FONT_FILE`**
+
+Put a `.ttf` / `.otf` / `.ttc` file anywhere and point to it:
+
+```bash
+# .env
+FONT_FILE=fonts/MyFont.ttf
+```
+
+or in `style.json`:
+
+```json
+{ "font": { "name": "", "file": "fonts/MyFont.ttf" } }
+```
+
+On startup the app will:
+
+1. Read the font **family name** from the file (TrueType `name` table, `NameID=1`),
+   falling back to the file name if it cannot be parsed;
+2. **Install** it into your user font directory and register it — no admin rights
+   needed:
+   - Windows: `%LOCALAPPDATA%\Microsoft\Windows\Fonts` + the `HKCU` fonts registry
+   - Linux: `~/.local/share/fonts` (then runs `fc-cache -f`)
+   - macOS: `~/Library/Fonts`
+3. Switch the terminal font via the OSC 50 escape sequence (best-effort).
+
+Once installed, the font is available to **every application** on your system, so
+you can also pick it manually in any terminal's font settings.
+
+**2. Font name — `FONT_NAME`**
+
+```bash
+FONT_NAME=JetBrains Mono
+```
+
+This sends `ESC ] 50 ; <name> BEL` at startup. Only terminals that implement
+OSC 50 (xterm, mintty, kitty, …) switch automatically.
+
+> **Windows Terminal note:** Windows Terminal does **not** implement OSC 50 font
+> switching. After the font is installed via `FONT_FILE` (or installed manually),
+> select it in the terminal settings: `Profiles → Defaults → Appearance → Font
+> face` (or edit `settings.json` → `"profiles.defaults.font.face"`).
 
 ---
 
@@ -186,7 +260,8 @@ All presets live in `configs/` as JSON files:
 ├── run.bat / run.ps1 / run.sh   # launcher scripts
 ├── requirements.txt             # Python dependencies
 ├── .env.example                 # sample startup configuration
-├── configs/                     # configuration presets
+├── style.example.json           # sample style configuration
+├── configs/                     # configuration presets + style.json
 └── outputs/                     # generated images + params (git-ignored)
 ```
 
@@ -218,3 +293,17 @@ All presets live in `configs/` as JSON files:
 ## License
 
 This project is provided as-is. See the repository owner for licensing details.
+
+## Support Me
+This project is free and open‑source, maintained in my spare time.
+Any small support helps cover server costs and keeps ongoing development alive.
+No pressure at all — starring the repository is already a great support.
+
+[![ko‑fi](https://img.shields.io/badge/Ko‑fi‑Support‑ff5e5b?logo=ko‑fi)](https://ko‑fi.com/zqfish)
+
+## 支持本项目
+本项目为完全免费开源项目，利用个人业余时间维护开发。
+如果项目对你有帮助，小额赞助可以补贴服务器开销，助力项目持续迭代。
+**赞助完全自愿**，给项目点 Star ⭐，也是对开发者莫大的鼓励。
+
+[![ko‑fi](https://img.shields.io/badge/Ko‑fi‑Support‑ff5e5b?logo=ko‑fi)](https://ko‑fi.com/zqfish)

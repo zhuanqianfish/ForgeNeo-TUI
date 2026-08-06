@@ -157,6 +157,73 @@ python i2i.py        # 独立运行图生图
 | `LANG` | *自动* | `zh` 或 `en` |
 | `SD_WEBUI_URL` | `http://127.0.0.1:7860` | WebUI API 地址 |
 | `OUTPUT_DIR` | `outputs` | 输出目录 |
+| `STYLE_CONFIG` | `configs/style.json` | 风格配置文件路径 |
+| `SPLASH_ENABLED` / `SPLASH_SECONDS` | `true` / `2.5` | 启动时显示 ASCII Logo 启动画面（任意键可跳过） |
+| `LOGO_COLORS` / `LOGO_ENABLED` | 渐变 / `true` | 启动 Logo 渐变颜色 / 是否显示 |
+| `FONT_NAME` | *空* | 终端字体名，通过 OSC 50 尽力设置（仅支持的终端生效） |
+| `UI_SCALE` | `1.0` | 界面缩放等级（`0.8`~`1.25`，影响提示词框/预览/内边距等尺寸） |
+| `ACCENT_COLOR` / `BACKGROUND_COLOR` | `#22d3ee` / `#0b1220` | 强调色 / 主背景色 |
+| `PANEL_COLOR` / `PANEL_ALPHA` | `#0f1626` / `60` | 面板颜色 / 不透明度（%） |
+| `TEXT_COLOR` | `#e2e8f0` | 文字颜色 |
+| `BACKGROUND_IMAGE` | *空* | 可选半透明背景图路径（渲染在界面底层） |
+| `BACKGROUND_DIM` | `0.25` | 背景图压暗系数（`0.05`~`1.0`，越小越暗，保证文字可读） |
+
+### 主题与风格
+
+界面的视觉风格可通过 JSON 风格文件或上述 `.env` 键配置：
+
+- 复制 `style.example.json` 为 `configs/style.json` 后修改，可控制启动
+  Logo / 启动画面、字体名、界面缩放等级、配色与背景图。
+- 环境变量（`.env` 或系统）优先于 JSON 文件。
+- **启动画面：** 启动时全宽显示渐变色 "MoYu ForgeNeo-TUI" ASCII 艺术字，
+  停留 `SPLASH_SECONDS` 秒后自动消失（按任意键可跳过）。
+- **半透明背景图：** 设置 `BACKGROUND_IMAGE` 为图片路径，按 `BACKGROUND_DIM`
+  压暗后渲染在界面底层（半透明面板会透出背景图）。
+- **字体：** `FONT_NAME` 通过 OSC 50 尽力设置，仅实现该转义序列的终端会生效。
+- **界面缩放：** `UI_SCALE` 缩放提示词框、预览与内边距（终端字体本身无法由应用调整）。
+
+### 加入自定义字体
+
+两种方式：
+
+**方式一：自定义字体文件（推荐）—— `FONT_FILE`**
+
+把 `.ttf` / `.otf` / `.ttc` 字体文件放到任意位置，然后在 `.env` 中指定：
+
+```bash
+# .env
+FONT_FILE=fonts/MyFont.ttf
+```
+
+或写入 `style.json`：
+
+```json
+{ "font": { "name": "", "file": "fonts/MyFont.ttf" } }
+```
+
+启动时应用会自动：
+
+1. 从文件读取**字体族名**（TrueType `name` 表，`NameID=1`；解析失败则回退用文件名）；
+2. **安装到当前用户的字体目录并注册**，无需管理员权限：
+   - Windows：`%LOCALAPPDATA%\Microsoft\Windows\Fonts` + `HKCU` 字体注册表
+   - Linux：`~/.local/share/fonts`（随后执行 `fc-cache -f`）
+   - macOS：`~/Library/Fonts`
+3. 通过 OSC 50 转义序列把终端字体切换为该字体（尽力而为）。
+
+安装后该字体对**系统上所有程序**可用，你也可以在任何终端的字体设置里手动选择它。
+
+**方式二：直接指定字体名 —— `FONT_NAME`**
+
+```bash
+FONT_NAME=JetBrains Mono
+```
+
+启动时发送 `ESC ] 50 ; <名称> BEL`。仅实现 OSC 50 的终端（xterm、mintty、kitty 等）会自动切换。
+
+> **Windows Terminal 说明：** Windows Terminal **不支持** OSC 50 字体切换。用
+> `FONT_FILE` 安装字体（或手动安装）后，在终端设置中选择该字体即可：
+> `配置文件 → 默认值 → 外观 → 字体`（或编辑 `settings.json` 中的
+> `"profiles.defaults.font.face"`）。
 
 ---
 
@@ -185,7 +252,8 @@ python i2i.py        # 独立运行图生图
 ├── run.bat / run.ps1 / run.sh   # 启动脚本
 ├── requirements.txt             # Python 依赖
 ├── .env.example                 # 启动配置示例
-├── configs/                     # 配置预设
+├── style.example.json           # 风格配置示例
+├── configs/                     # 配置预设 + style.json
 └── outputs/                     # 生成图片 + 参数（已加入 .gitignore）
 ```
 
@@ -217,3 +285,11 @@ python i2i.py        # 独立运行图生图
 ## License
 
 本项目按现状提供，许可详情请咨询仓库所有者。
+
+
+## 支持本项目
+本项目为完全免费开源项目，利用个人业余时间维护开发。
+如果项目对你有帮助，小额赞助可以补贴服务器开销，助力项目持续迭代。
+**赞助完全自愿**，给项目点 Star ⭐，也是对开发者莫大的鼓励。
+
+[![ko‑fi](https://img.shields.io/badge/Ko‑fi‑Support‑ff5e5b?logo=ko‑fi)](https://ko‑fi.com/zqfish)

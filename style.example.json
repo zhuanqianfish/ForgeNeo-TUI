@@ -1,0 +1,27 @@
+{
+  "// 说明": "ForgeUI Neo TUI 风格配置。可放在 configs/style.json 或项目根目录 style.json (两者都会被读取, STYLE_CONFIG 指定的路径优先)。也可在 .env 中配置同名键 (环境变量优先)。",
+  "logo": {
+    "enabled": true,
+    "colors": ["#22d3ee", "#a78bfa", "#f472b6"]
+  },
+  "splash": {
+    "enabled": true,
+    "seconds": 2.5
+  },
+  "font": {
+    "name": "",
+    "file": ""
+  },
+  "ui": {
+    "scale": 1.0,
+    "accent": "#22d3ee",
+    "background": "#0b1220",
+    "panel": "#0f1626",
+    "alpha": 60,
+    "text": "#e2e8f0"
+  },
+  "background_image": {
+    "path": "",
+    "dim": 0.25
+  }
+}

@@ -49,12 +49,17 @@ from TUI import (
     DEFAULT_PROMPT,
     FALLBACK_SAMPLERS,
     I2I_LAST_CONFIG,
+    BackgroundImage,
     ImagePreview,
     OUTPUT_DIR,
     SDClient,
     SD_WEBUI_URL,
+    SplashScreen,
     _ClipboardMixin,
+    _apply_terminal_font,
     _pick_driver_class,
+    compute_css_variables,
+    get_style_config,
     pick_image_file,
     tr,
     trf,
@@ -88,20 +93,21 @@ I2I_CSS = """
     width: 46%;
     height: 100%;
     border: solid #1e293b;
+    background: $panel $alpha;
     padding: 0 1;
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-size: 1 1;
-    scrollbar-color: #22d3ee #0f172a;
+    scrollbar-color: $accent #0f172a;
 }
 #i2i-pane #i2i-left TextArea {
     width: 100%;
 }
 #i2i-pane #i2i-prompt {
-    height: 4;
+    height: $prompt_h;
 }
 #i2i-pane #i2i-neg {
-    height: 3;
+    height: $neg_h;
 }
 #i2i-pane .i2i-grid {
     grid-size: 2;
@@ -156,7 +162,7 @@ I2I_CSS = """
 }
 #i2i-pane .i2i-canvas {
     width: 1fr;
-    height: 10;
+    height: $i2i_canvas_h;
     margin-right: 1;
 }
 #i2i-pane #i2i-mask-preview {
@@ -175,7 +181,7 @@ I2I_CSS = """
     padding: 0 1;
 }
 #i2i-pane #i2i-output-preview {
-    height: 22;
+    height: $i2i_preview_h;
     margin-top: 1;
 }
 #i2i-pane #i2i-info {
@@ -818,7 +824,26 @@ class I2IApp(_ClipboardMixin, App[None]):
 
     CSS = APP_CSS + I2I_CSS
 
+    def get_css_variables(self) -> dict[str, str]:
+        variables = super().get_css_variables()
+        variables.update(compute_css_variables())
+        return variables
+
+    def on_mount(self) -> None:
+        _apply_terminal_font()
+        cfg = get_style_config()
+        if cfg["splash"].get("enabled", True) and cfg["logo"].get("enabled", True):
+            try:
+                self.call_after_refresh(
+                    lambda: self.push_screen(SplashScreen(float(cfg["splash"].get("seconds", 2.5))))
+                )
+            except Exception:
+                pass
+
     def compose(self) -> ComposeResult:
+        cfg = get_style_config()
+        if cfg["background_image"].get("path"):
+            yield BackgroundImage(id="bg-image")
         yield Header(show_clock=True)
         yield I2IPane(id="i2i-pane")
         yield Footer()
