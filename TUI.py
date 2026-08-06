@@ -88,6 +88,7 @@ ENV = _load_env()
 SD_WEBUI_URL = ENV.get("SD_WEBUI_URL", "http://127.0.0.1:7860").rstrip("/")
 API_BASE = f"{SD_WEBUI_URL}/sdapi/v1"
 OUTPUT_DIR = ENV.get("OUTPUT_DIR", "outputs")
+OUTPUT_FORMAT = ENV.get("OUTPUT_FORMAT", "png").lower().lstrip(".")
 CONFIG_DIR = "configs"
 DEFAULT_CONFIG = "t2i_config.json"
 # 记住上次运行参数: 退出/生成后写入, 下次启动时自动恢复
@@ -696,6 +697,7 @@ _LOGO_ART: dict[str, list[str]] = {
     "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
     "I": ["██╗", "██║", "██║", "██║", "██║", "╚═╝"],
     "-": ["     ", " ███ ", " ═══ ", "     ", "     ", "     "],
+    "U": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
     " ": ["     ", "     ", "     ", "     ", "     ", "     "],
 }
 
@@ -703,11 +705,13 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def render_logo_word(word: str) -> list[str]:
-    """把单词渲染成 6 行 ASCII 艺术字."""
+    """把单词渲染成 6 行 ASCII 艺术字 (统一填充至最大宽度 12 确保列对齐)."""
     arts = [_LOGO_ART.get(c, _LOGO_ART[" "]) for c in word]
+    # 将所有字符统一填充到最大宽度 12，避免因宽度不同导致列错位
+    padded_arts = [[line.ljust(12) for line in ch] for ch in arts]
     lines: list[str] = []
     for i in range(6):
-        lines.append(" ".join(ch[i] for ch in arts).rstrip())
+        lines.append(" ".join(ch[i] for ch in padded_arts).rstrip())
     return lines
 
 
@@ -724,10 +728,12 @@ def _lerp(a: tuple, b: tuple, t: float) -> tuple:
 
 
 def build_logo_text(colors: list[str] | None = None) -> "RichText":
-    """构建带垂直渐变色的 Logo 文本."""
+    """构建带垂直渐变色的 Logo 文本 (MoYu 和 ForgeNeo-TUI 分两行显示)."""
     colors = colors or ["#22d3ee", "#a78bfa", "#f472b6"]
     rgb = [_hex_to_rgb(c) for c in colors] or [(34, 211, 238)]
-    lines = render_logo_word("MoYu ForgeNeo-TUI")
+    lines1 = render_logo_word("MoYu")
+    lines2 = render_logo_word("ForgeNeo-TUI")
+    lines = lines1 + [""] + lines2  # 中间加一个空行分隔
     text = RichText()
     n = len(lines)
     for idx, line in enumerate(lines):

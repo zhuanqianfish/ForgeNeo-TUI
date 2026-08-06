@@ -57,6 +57,7 @@ from TUI import (
     ImagePreview,
     LAST_CONFIG,
     OUTPUT_DIR,
+    OUTPUT_FORMAT,
     RESOLUTIONS,
     SDClient,
     SD_WEBUI_URL,
@@ -1256,14 +1257,23 @@ class T2IPane(Vertical):
         for i, img_b64 in enumerate(images):
             try:
                 image = Image.open(BytesIO(base64.b64decode(img_b64)))
-                filename = f"{timestamp}_seed{seed_used}_{i + 1}.png"
+                ext = OUTPUT_FORMAT
+                # RGBA 转 RGB 以兼容 JPEG 格式
+                if ext in ("jpg", "jpeg"):
+                    if image.mode == "RGBA":
+                        bg = Image.new("RGB", image.size, (0, 0, 0))
+                        bg.paste(image, mask=image.split()[3])
+                        image = bg
+                    elif image.mode != "RGB":
+                        image = image.convert("RGB")
+                filename = f"{timestamp}_seed{seed_used}_{i + 1}.{ext}"
                 filepath = os.path.join(OUTPUT_DIR, filename)
-                image.save(filepath)
+                image.save(filepath, format=ext.upper())
                 self.output_log.write(f"  [green]{tr('图片')} {i + 1}: {filepath}[/]")
                 if preview is not None and i == 0:
                     preview.set_image(image)
 
-                info_path = filepath.replace(".png", "_params.json")
+                info_path = filepath.replace(f".{ext}", "_params.json")
                 save_params = {
                     "prompt": payload["prompt"],
                     "negative_prompt": payload["negative_prompt"],

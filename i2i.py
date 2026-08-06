@@ -52,6 +52,7 @@ from TUI import (
     BackgroundImage,
     ImagePreview,
     OUTPUT_DIR,
+    OUTPUT_FORMAT,
     SDClient,
     SD_WEBUI_URL,
     SplashScreen,
@@ -691,15 +692,24 @@ class I2IPane(Vertical):
         for i, img_b64 in enumerate(images):
             try:
                 image = Image.open(BytesIO(base64.b64decode(img_b64)))
-                filename = f"i2i_{timestamp}_seed{seed_used}_{i + 1}.png"
+                ext = OUTPUT_FORMAT
+                # RGBA 转 RGB 以兼容 JPEG 格式
+                if ext in ("jpg", "jpeg"):
+                    if image.mode == "RGBA":
+                        bg = Image.new("RGB", image.size, (0, 0, 0))
+                        bg.paste(image, mask=image.split()[3])
+                        image = bg
+                    elif image.mode != "RGB":
+                        image = image.convert("RGB")
+                filename = f"i2i_{timestamp}_seed{seed_used}_{i + 1}.{ext}"
                 filepath = os.path.join(OUTPUT_DIR, filename)
-                image.save(filepath)
+                image.save(filepath, format=ext.upper())
                 self.output_log.write(f"  [green]{tr('图片')} {i + 1}: {filepath}[/]")
                 if i == 0:
                     self.output_preview.set_image(image)
                     self.info_display.update(trf("{tr('耗时')}:{}s ｜ {tr('种子')}:{}", elapsed, seed_used))
 
-                info_path = filepath.replace(".png", "_params.json")
+                info_path = filepath.replace(f".{ext}", "_params.json")
                 save_params = {
                     "mode": "img2img",
                     "prompt": payload["prompt"],
