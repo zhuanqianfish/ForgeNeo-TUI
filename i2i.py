@@ -38,6 +38,7 @@ from textual.widgets import (
     RichLog,
     Rule,
     Select,
+    SelectionList,
     Static,
     TextArea,
 )
@@ -87,6 +88,21 @@ def _denoise_bar(value: float) -> str:
     left = "\u2500" * pos
     right = "\u2500" * (n - 1 - pos)
     return f"\u25cb{left}\u25cf{right}\u25cb"
+
+
+# 图生图模式选项
+I2I_MODES: list[tuple[str, str]] = [
+    ("img2img", "img2img"),
+    ("sketch", "sketch"),
+    ("inpaint", "inpaint"),
+    ("paint sketch", "paint sketch"),
+]
+
+# 缩放模式选项
+RESIZE_MODES: list[tuple[str, str]] = [
+    ("Resize to (缩放到)", "Resize to"),
+    ("Resize by (按比例)", "Resize by"),
+]
 
 
 I2I_CSS = """
@@ -148,8 +164,8 @@ I2I_CSS = """
 #i2i-pane .clear-btn {
     dock: right;
     width: auto;
-    height: 1;
-    min-width: 0;
+    height: 3;
+    min-width: 8;
     padding: 0 1;
     margin: 0;
     background: #1e293b 80%;
@@ -184,8 +200,10 @@ I2I_CSS = """
 }
 #i2i-pane #i2i-sect-lora > CollapsibleTitle { color: #34d399; }
 #i2i-pane #i2i-sect-adetailer > CollapsibleTitle { color: #fb923c; }
+#i2i-pane #i2i-sect-neveroom > CollapsibleTitle { color: #a78bfa; }
 #i2i-pane #i2i-sect-lora { border: round #34d399 45%; }
 #i2i-pane #i2i-sect-adetailer { border: round #fb923c 45%; }
+#i2i-pane #i2i-sect-neveroom { border: round #a78bfa 45%; }
 
 /* ── 模型选择: 三列一行 ── */
 #i2i-pane .model-row {
@@ -202,6 +220,22 @@ I2I_CSS = """
 #i2i-pane .model-cell Select,
 #i2i-pane .model-cell Input {
     width: 100%;
+}
+#i2i-pane .model-cell-narrow {
+    width: 16%;
+}
+#i2i-pane .model-cell-narrow Input {
+    width: 100%;
+}
+#i2i-pane #i2i-modules-list {
+    height: auto;
+    max-height: 8;
+    border: solid #334155;
+    background: #0d1526;
+    padding: 0 1;
+}
+#i2i-pane #i2i-modules-list:focus {
+    border: solid $accent;
 }
 
 /* ── 参数网格 ── */
@@ -340,6 +374,13 @@ I2I_CSS = """
     align: left middle;
     margin-bottom: 1;
 }
+#i2i-pane .i2i-mode-row {
+    height: auto;
+    margin-bottom: 1;
+}
+#i2i-pane .i2i-mode-row Select {
+    width: 1fr;
+}
 
 /* ── 右侧面板 ── */
 #i2i-pane #i2i-generate {
@@ -469,20 +510,16 @@ class I2IPane(Vertical):
             with ScrollableContainer(id="i2i-left"):
                 # 主参数组: 模型选择 + 提示词 + 生成参数
                 with Vertical(id="i2i-group"):
-                    yield Label(tr("模型选择 (Checkpoint / Text Encoder / VAE)"), classes="sec-label")
+                    yield Label(tr("模型选择 (Checkpoint / 附加模块)"), classes="sec-label")
                     with Horizontal(classes="model-row"):
                         with Vertical(classes="model-cell"):
                             yield Label(tr("主模型"), classes="param-label")
                             yield Select([("", tr("加载中..."))], id="i2i-checkpoint", allow_blank=False)
                         with Vertical(classes="model-cell"):
-                            yield Label("Text Encoder", classes="param-label")
-                            yield Select([("", tr("不使用 / 默认"))], id="i2i-text-encoder", allow_blank=False)
-                        with Vertical(classes="model-cell"):
-                            yield Label("VAE", classes="param-label")
-                            yield Select([("", tr("自动 / 无"))], id="i2i-vae", allow_blank=False)
-                    with Horizontal(classes="model-row"):
-                        with Vertical(classes="model-cell"):
-                            yield Label(tr("CLIP skip (跳过末层)"), classes="param-label")
+                            yield Label(tr("附加模块 (TE/VAE, 可多选)"), classes="param-label")
+                            yield SelectionList[str](id="i2i-modules-list")
+                        with Vertical(classes="model-cell model-cell-narrow"):
+                            yield Label(tr("CLIP skip"), classes="param-label")
                             yield Input("2", id="i2i-clip-skip", type="integer")
 
                     yield Label(tr("正向提示词 (Prompt)"), classes="sec-label")
@@ -528,7 +565,10 @@ class I2IPane(Vertical):
                     with Horizontal():
                         yield Static("", id="i2i-wh")
                         yield Select([(tr("整张图片"), "whole")], prompt=tr("蒙版模式"), id="i2i-mask-mode", value="whole", allow_blank=False)
-                    yield Label(tr("重绘幅度"), classes="sec-label")
+                    with Horizontal(classes="i2i-mode-row"):
+                        yield Select(I2I_MODES, prompt=tr("图生图模式"), id="i2i-mode", value="img2img", allow_blank=False)
+                        yield Select(RESIZE_MODES, prompt=tr("缩放模式"), id="i2i-resize-mode", value="Resize to", allow_blank=False)
+                    yield Label(tr("重绘幅度 (Denoising Strength)"), classes="sec-label")
                     with Horizontal(classes="i2i-denoise-row"):
                         yield Input("0.60", id="i2i-denoise", type="number")
                         yield Static(_denoise_bar(0.60), id="i2i-denoise-bar")
@@ -540,6 +580,12 @@ class I2IPane(Vertical):
                         with Vertical(id="i2i-lora-container"):
                             pass
                 yield Static("", id="i2i-lora-summary")
+
+                # ── Never OOM Integrated 插件 ──
+                with Collapsible(title=tr("Never OOM Integrated"), collapsed=True, id="i2i-sect-neveroom"):
+                    with Vertical(classes="contents-pad"):
+                        yield Checkbox(tr("Enabled for UNet (always offload)"), id="i2i-neveroom-unet")
+                        yield Checkbox(tr("Enabled for VAE (always tiled)"), id="i2i-neveroom-vae")
 
                 # ── ADetailer 插件 ──
                 with Collapsible(title=tr("ADetailer 局部修复 (插件)"), collapsed=False, id="i2i-sect-adetailer"):
@@ -654,6 +700,12 @@ class I2IPane(Vertical):
                     client.get_json("/sdapi/v1/schedulers", []),
                     client.get_json("/adetailer/v1/ad_model", []),
                 )
+                # 尝试获取 ADetailer 模型列表 (兼容不同 API 路径)
+                if not ad:
+                    try:
+                        ad = await client.get_json("/adetailer/v1/models", [])
+                    except Exception:
+                        pass
 
             self._checkpoints = models or []
             self._loras = loras or []
@@ -729,21 +781,36 @@ class I2IPane(Vertical):
                 ckpt.value = ckpt_opts[0][0]
         ckpt.prompt = tr("主模型")
 
-        te = self.query_one("#i2i-text-encoder", Select)
-        te_opts = [("", tr("不使用 / 默认"))] + [
-            (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
-            for m in self._text_encoders
-        ]
-        te.set_options(te_opts)
-        te.prompt = "Text Encoder"
-
-        vae = self.query_one("#i2i-vae", Select)
-        vae_opts = [("", tr("自动 / 无"))] + [
-            (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
+        # 填充附加模块多选列表 (Text Encoder + VAE 合并)
+        modules_list = self.query_one("#i2i-modules-list", SelectionList)
+        module_options: list[tuple[str, str, bool]] = []
+        current_modules = opts.get("forge_additional_modules", [])
+        if not isinstance(current_modules, list):
+            current_modules = []
+        current_basenames = {os.path.basename(str(p)) for p in current_modules}
+        # 如果没有已启用的 VAE，则默认选中 Auto
+        has_vae_selected = any(
+            os.path.basename(str(m.get("filename", ""))) in current_basenames
             for m in self._vaes
-        ]
-        vae.set_options(vae_opts)
-        vae.prompt = "VAE"
+        )
+
+        # VAE Auto 选项固定在顶部 (选中表示不指定 VAE, 使用模型自带)
+        module_options.append((f"VAE: {tr('自动 / 无')}", "__vae_auto__", not has_vae_selected))
+
+        for m in self._text_encoders:
+            basename = os.path.basename(str(m.get("filename", "")))
+            display = f"TE: {m.get('model_name', '?')} ({basename})"
+            module_options.append((display, basename, basename in current_basenames))
+        for m in self._vaes:
+            basename = os.path.basename(str(m.get("filename", "")))
+            display = f"VAE: {m.get('model_name', '?')} ({basename})"
+            module_options.append((display, basename, basename in current_basenames))
+
+        modules_list.clear_options()
+        if len(module_options) > 1:
+            modules_list.add_options(module_options)
+        else:
+            modules_list.add_options([(tr("无可用附加模块"), "", False)])
 
         self.query_one("#i2i-sampler", Select).set_options([(s, s) for s in self._samplers])
         self.query_one("#i2i-scheduler", Select).set_options([(s, s) for s in self._schedulers])
@@ -967,8 +1034,19 @@ class I2IPane(Vertical):
         set_select("#i2i-sampler", "sampler", fallback_first=True)
         set_select("#i2i-scheduler", "scheduler", fallback_first=True)
         set_select("#i2i-checkpoint", "checkpoint", fallback_first=True)
-        set_select("#i2i-text-encoder", "text_encoder", fallback_first=True)
-        set_select("#i2i-vae", "vae", fallback_first=True)
+        # 恢复附加模块多选
+        try:
+            modules_list = self.query_one("#i2i-modules-list", SelectionList)
+            saved_modules = cfg.get("additional_modules", [])
+            if isinstance(saved_modules, list):
+                modules_list.deselect_all()
+                for value in saved_modules:
+                    try:
+                        modules_list.select(value)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
         try:
             loras = cfg.get("loras", [])
@@ -1199,8 +1277,17 @@ class I2IPane(Vertical):
             result.append((name, weight))
         return result
 
-    def _ad_arg(self, model: str) -> dict[str, Any]:
-        return {"ad_model": model, **AD_DEFAULTS}
+    def _ad_arg(self, model: str) -> list[Any]:
+        """ADetailer 参数列表 (按 SD WebUI API 要求的顺序)."""
+        return [
+            model,                          # ad_model
+            AD_DEFAULTS["ad_confidence"],    # ad_confidence
+            AD_DEFAULTS["ad_steps"],         # ad_steps
+            AD_DEFAULTS["ad_cfg_scale"],     # ad_cfg_scale
+            AD_DEFAULTS["ad_denoising_strength"],  # ad_denoising_strength
+            AD_DEFAULTS["ad_inpaint_only_masked"], # ad_inpaint_only_masked
+            AD_DEFAULTS["ad_inpaint_only_masked_padding"],  # ad_inpaint_only_masked_padding
+        ]
 
     def _build_payload(self) -> dict[str, Any] | None:
         try:
@@ -1219,8 +1306,6 @@ class I2IPane(Vertical):
             height = int(self.query_one("#i2i-height", Input).value)
             denoise = float(self.query_one("#i2i-denoise", Input).value)
             ckpt = self._select_str("#i2i-checkpoint")
-            te = self._select_str("#i2i-text-encoder")
-            vae = self._select_str("#i2i-vae")
             clip_skip = int(self.query_one("#i2i-clip-skip", Input).value)
             selected_loras = self._get_selected_loras()
         except (ValueError, TypeError) as e:
@@ -1232,13 +1317,19 @@ class I2IPane(Vertical):
             full_prompt += f" <lora:{lora_name}:{lora_weight}>"
 
         preset = self._detect_preset(ckpt) if ckpt else self._preset
+        # 从多选列表收集附加模块 (跳过 __vae_auto__ 等特殊标记)
         additional_modules: list[str] = []
-        te_path = self._basename_to_path(self._text_encoders, te)
-        if te_path:
-            additional_modules.append(te_path)
-        vae_path = self._basename_to_path(self._vaes, vae)
-        if vae_path:
-            additional_modules.append(vae_path)
+        try:
+            modules_list = self.query_one("#i2i-modules-list", SelectionList)
+            selected_basenames = modules_list.selected
+            for basename in selected_basenames:
+                if basename.startswith("__"):
+                    continue
+                path = self._basename_to_path(self._text_encoders + self._vaes, basename)
+                if path:
+                    additional_modules.append(path)
+        except Exception:
+            pass
 
         override_settings: dict[str, Any] = {}
         if ckpt:
@@ -1250,7 +1341,7 @@ class I2IPane(Vertical):
             override_settings["CLIP_stop_at_last_layers"] = clip_skip
 
         # ADetailer
-        ad_args: list[dict[str, Any]] = []
+        ad_args: list[list[Any]] = []
         try:
             face_en = self.query_one("#i2i-ad-face-enable", Checkbox).value
             hand_en = self.query_one("#i2i-ad-hand-enable", Checkbox).value
@@ -1262,6 +1353,11 @@ class I2IPane(Vertical):
                 ad_args.append(self._ad_arg(hand_model or AD_HAND_DEFAULT))
         except Exception:
             pass
+
+        # 图生图模式 & 缩放模式
+        i2i_mode = self._select_str("#i2i-mode", "img2img")
+        resize_mode = self._select_str("#i2i-resize-mode", "Resize to")
+        resize_mode_map = {"Resize to": 0, "Resize by": 1}
 
         payload: dict[str, Any] = {
             "init_images": [self._input_b64],
@@ -1278,6 +1374,7 @@ class I2IPane(Vertical):
             "batch_size": batch_size,
             "n_iter": n_iter,
             "restore_faces": False,
+            "resize_mode": resize_mode_map.get(resize_mode, 0),
             "override_settings": override_settings,
             "override_settings_restore_afterwards": True,
         }
@@ -1288,8 +1385,34 @@ class I2IPane(Vertical):
         if sigma_shift != 1.0:
             payload["sigma_shift"] = sigma_shift
 
+        # 设置图生图模式
+        if i2i_mode == "sketch":
+            payload["mode"] = 1
+        elif i2i_mode == "inpaint":
+            payload["mode"] = 2
+        elif i2i_mode == "paint sketch":
+            payload["mode"] = 3
+        else:
+            payload["mode"] = 0
+
+        # Never OOM Integrated
+        neveroom_scripts: dict[str, Any] = {}
+        try:
+            if self.query_one("#i2i-neveroom-unet", Checkbox).value:
+                neveroom_scripts["enabled_unet"] = True
+            if self.query_one("#i2i-neveroom-vae", Checkbox).value:
+                neveroom_scripts["enabled_vae"] = True
+        except Exception:
+            pass
+        if neveroom_scripts:
+            if "alwayson_scripts" not in payload:
+                payload["alwayson_scripts"] = {}
+            payload["alwayson_scripts"]["Never OOM Integrated"] = neveroom_scripts
+
         if ad_args:
-            payload["alwayson_scripts"] = {"ADetailer": {"args": ad_args}}
+            if "alwayson_scripts" not in payload:
+                payload["alwayson_scripts"] = {}
+            payload["alwayson_scripts"]["ADetailer"] = {"args": ad_args}
 
         self.output_log.write(f"[dim]{tr('提示词')}: {full_prompt[:100]}{'...' if len(full_prompt) > 100 else ''}[/]")
         self.output_log.write(
@@ -1297,14 +1420,15 @@ class I2IPane(Vertical):
             f"{tr('采样器')}={sampler} Schedule={scheduler} {tr('预设')}={preset}[/]"
         )
         if ckpt:
-            self.output_log.write(f"[dim]{tr('模型')}: {ckpt}  TE: {te or '默认'}  VAE: {vae or '自动'}[/]")
+            self.output_log.write(f"[dim]{tr('模型')}: {ckpt}[/]")
+        self.output_log.write(f"[dim]{tr('图生图模式')}: {i2i_mode}  {tr('缩放模式')}: {resize_mode}[/]")
         if additional_modules:
             self.output_log.write(f"[dim]{tr('附加模块')}: {', '.join(os.path.basename(p) for p in additional_modules)}[/]")
         if selected_loras:
             self.output_log.write(f"[dim]LoRA: {', '.join(f'{n}@{w}' for n, w in selected_loras)}[/]")
         if ad_args:
             self.output_log.write(
-                f"[dim]ADetailer: {', '.join(a['ad_model'] for a in ad_args)} "
+                f"[dim]ADetailer: {', '.join(str(a[0]) for a in ad_args)} "
                 f"(steps={AD_DEFAULTS['ad_steps']}, cfg={AD_DEFAULTS['ad_cfg_scale']}, "
                 f"denoise={AD_DEFAULTS['ad_denoising_strength']})[/]"
             )
@@ -1422,8 +1546,7 @@ class I2IPane(Vertical):
             "sampler": self._select_str("#i2i-sampler"),
             "scheduler": self._select_str("#i2i-scheduler"),
             "checkpoint": self._select_str("#i2i-checkpoint"),
-            "text_encoder": self._select_str("#i2i-text-encoder"),
-            "vae": self._select_str("#i2i-vae"),
+            "additional_modules": list(self.query_one("#i2i-modules-list", SelectionList).selected),
             "denoising_strength": v("#i2i-denoise"),
             "loras": self._get_selected_loras(),
             "adetailer": {
@@ -1518,8 +1641,6 @@ class I2IPane(Vertical):
         set_select("#i2i-sampler", "sampler", fallback_first=True)
         set_select("#i2i-scheduler", "scheduler", fallback_first=True)
         set_select("#i2i-checkpoint", "checkpoint", fallback_first=True)
-        set_select("#i2i-text-encoder", "text_encoder", fallback_first=True)
-        set_select("#i2i-vae", "vae", fallback_first=True)
 
         try:
             loras = cfg.get("loras", [])

@@ -420,6 +420,14 @@ EN_TABLE: dict[str, str] = {
     "进度 {}% | 步骤 {}/{}": "Progress {}% | Step {}/{}",
     "进度 {}%": "Progress {}%",
     "耗时:{}s ｜ 种子:{}": "Elapsed: {}s | Seed: {}",
+    # ── 图生图模式 ──
+    "图生图模式": "Image Mode",
+    "缩放模式": "Resize Mode",
+    "重绘幅度 (Denoising Strength)": "Denoising Strength",
+    # ── Never OOM Integrated ──
+    "Never OOM Integrated": "Never OOM Integrated",
+    "Enabled for UNet (always offload)": "Enabled for UNet (always offload)",
+    "Enabled for VAE (always tiled)": "Enabled for VAE (always tiled)",
 }
 
 
@@ -559,34 +567,84 @@ _SafeWindowsDriver: Any = None
 
 
 def _build_safe_windows_driver():
-    """构造一个跳过 Kitty 键盘协议序列的 Windows 驱动类."""
+    """构造一个跳过 Kitty 键盘协议序列的 Windows 驱动类.
+
+    同时增强对终端窗口大小调整事件的容错处理，避免因控制台缓冲区
+    操作引发 0xC0000409 栈缓冲区溢出崩溃。
+    """
     global _SafeWindowsDriver
     if _SafeWindowsDriver is not None:
         return _SafeWindowsDriver
 
+    import threading
     from textual.drivers import win32
     from textual.drivers._writer_thread import WriterThread
     from textual.drivers.windows_driver import WindowsDriver
+    from textual.events import Resize
+    from textual.geometry import Size
+    from asyncio import run_coroutine_threadsafe
+
+    class _SafeEventMonitor(win32.EventMonitor):
+        """增强的事件监控线程: 对 resize 事件添加防抖和容错."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._last_size: tuple[int, int] | None = None
+            self._resize_lock = threading.Lock()
+
+        def on_size_change(self, width: int, height: int) -> None:
+            """重写: 对 resize 事件添加防抖和尺寸校验."""
+            try:
+                # 过滤无效尺寸 (0 或负数)
+                if width <= 0 or height <= 0:
+                    return
+                # 防抖: 忽略与上次相同的尺寸
+                with self._resize_lock:
+                    if self._last_size == (width, height):
+                        return
+                    self._last_size = (width, height)
+                # 发送 Resize 事件
+                size = Size(width, height)
+                event = Resize(size, size)
+                run_coroutine_threadsafe(
+                    self.app._post_message(event), loop=self.loop
+                )
+            except Exception:
+                pass
 
     class _SafeWindowsDriverClass(WindowsDriver):
-        """Windows 驱动: 不发送 "\x1b[>1u" (Kitty 键盘协议)."""
+        """Windows 驱动: 不发送 "\x1b[>1u" (Kitty 键盘协议), 增强 resize 容错."""
 
         def start_application_mode(self) -> None:
             loop = asyncio.get_running_loop()
-            self._restore_console = win32.enable_application_mode()
+            try:
+                self._restore_console = win32.enable_application_mode()
+            except Exception:
+                self._restore_console = None
             self._writer_thread = WriterThread(self._file)
             self._writer_thread.start()
-            self.write("\x1b[?1049h")  # Enable alt screen
-            self._enable_mouse_support()
-            self.write("\x1b[?25l")  # Hide cursor
-            self.write("\033[?1004h")  # Enable FocusIn/FocusOut.
-            # 注意: 此处不发送 "\x1b[>1u" (Kitty 键盘协议)
-            self.flush()
-            self._enable_bracketed_paste()
-            self._event_thread = win32.EventMonitor(
+            try:
+                self.write("\x1b[?1049h")  # Enable alt screen
+                self._enable_mouse_support()
+                self.write("\x1b[?25l")  # Hide cursor
+                self.write("\033[?1004h")  # Enable FocusIn/FocusOut.
+                # 注意: 此处不发送 "\x1b[>1u" (Kitty 键盘协议)
+                self.flush()
+                self._enable_bracketed_paste()
+            except Exception:
+                pass
+            # 使用增强的 EventMonitor
+            self._event_thread = _SafeEventMonitor(
                 loop, self._app, self.exit_event, self.process_message
             )
             self._event_thread.start()
+
+        def process_message(self, message: tuple) -> None:
+            """处理控制台消息，对 resize 事件添加容错."""
+            try:
+                super().process_message(message)
+            except Exception:
+                pass
 
     _SafeWindowsDriver = _SafeWindowsDriverClass
     return _SafeWindowsDriverClass
@@ -600,6 +658,32 @@ def _pick_driver_class():
         except Exception:
             return None
     return None
+
+
+def _resize_console_window():
+    """调整控制台窗口大小为屏幕的 80% 并居中显示 (仅 Windows 原生控制台)."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        # 获取屏幕分辨率
+        screen_w = user32.GetSystemMetrics(0)
+        screen_h = user32.GetSystemMetrics(1)
+        # 计算窗口大小 (80%)
+        win_w = int(screen_w * 0.8)
+        win_h = int(screen_h * 0.8)
+        # 计算居中位置
+        win_x = (screen_w - win_w) // 2
+        win_y = (screen_h - win_h) // 2
+        # 获取控制台窗口句柄
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        # SWP_NOZORDER=0x0004 保持 Z 顺序不变
+        user32.SetWindowPos(hwnd, 0, win_x, win_y, win_w, win_h, 0x0004)
+    except Exception:
+        pass
 
 
 # ════════════════════════════════════════════════════════════
@@ -1472,7 +1556,7 @@ class TUIApp(_ClipboardMixin, App[None]):
             from i2i import I2I_CSS
             from t2i import T2I_CSS
 
-            type(self).CSS = APP_CSS + T2I_CSS + I2I_CSS
+            type(self).CSS = APP_CSS  + I2I_CSS + T2I_CSS
         super().__init__(*args, **kwargs)
 
     def get_css_variables(self) -> dict[str, str]:
@@ -1482,6 +1566,10 @@ class TUIApp(_ClipboardMixin, App[None]):
 
     def on_mount(self) -> None:
         _apply_terminal_font()
+        # 调整控制台窗口大小为屏幕 80% 并居中
+        _resize_console_window()
+        # 强制激活文生图标签页为默认 (延迟执行确保 DOM 已就绪)
+        self.set_timer(0.1, self._activate_t2i_tab)
         cfg = get_style_config()
         if cfg["splash"].get("enabled", True) and cfg["logo"].get("enabled", True):
             try:
@@ -1491,16 +1579,24 @@ class TUIApp(_ClipboardMixin, App[None]):
             except Exception:
                 pass
 
+    def _activate_t2i_tab(self) -> None:
+        """强制激活文生图标签页."""
+        try:
+            tabs = self.query_one(TabbedContent)
+            tabs.active = "tab-t2i"
+        except Exception:
+            pass
+
     def compose(self) -> ComposeResult:
         cfg = get_style_config()
         if cfg["background_image"].get("path"):
             yield BackgroundImage(id="bg-image")
         yield Header(show_clock=True)
         with TabbedContent(initial="tab-t2i"):
-            with TabPane(tr("文生图"), id="tab-t2i"):
-                yield from self._compose_t2i()
             with TabPane(tr("图生图"), id="tab-i2i"):
                 yield from self._compose_i2i()
+            with TabPane(tr("文生图"), id="tab-t2i"):
+                yield from self._compose_t2i()    
         yield Footer()
 
     def _compose_t2i(self) -> ComposeResult:

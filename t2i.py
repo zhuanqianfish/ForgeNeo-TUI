@@ -37,6 +37,7 @@ from textual.widgets import (
     RichLog,
     Rule,
     Select,
+    SelectionList,
     Static,
     TextArea,
 )
@@ -135,8 +136,8 @@ T2I_CSS = """
 #t2i-pane .clear-btn {
     dock: right;
     width: auto;
-    height: 1;
-    min-width: 0;
+    height: 3;
+    min-width: 8;
     padding: 0 1;
     margin: 0;
     background: #1e293b 80%;
@@ -171,8 +172,10 @@ T2I_CSS = """
 }
 #t2i-pane #sect-lora > CollapsibleTitle { color: #34d399; }
 #t2i-pane #sect-adetailer > CollapsibleTitle { color: #fb923c; }
+#t2i-pane #sect-neveroom > CollapsibleTitle { color: #a78bfa; }
 #t2i-pane #sect-lora { border: round #34d399 45%; }
 #t2i-pane #sect-adetailer { border: round #fb923c 45%; }
+#t2i-pane #sect-neveroom { border: round #a78bfa 45%; }
 
 /* ── 模型选择: 三列一行 ── */
 #t2i-pane .model-row {
@@ -189,6 +192,22 @@ T2I_CSS = """
 #t2i-pane .model-cell Select,
 #t2i-pane .model-cell Input {
     width: 100%;
+}
+#t2i-pane .model-cell-narrow {
+    width: 16%;
+}
+#t2i-pane .model-cell-narrow Input {
+    width: 100%;
+}
+#t2i-pane #modules-list {
+    height: auto;
+    max-height: 8;
+    border: solid #334155;
+    background: #0d1526;
+    padding: 0 1;
+}
+#t2i-pane #modules-list:focus {
+    border: solid $accent;
 }
 
 /* ── 参数网格 ── */
@@ -424,20 +443,16 @@ class T2IPane(Vertical):
             with ScrollableContainer(id="param-panel"):
                 # 主参数组: 模型选择 + 提示词 + 生成参数
                 with Vertical(id="t2i-group"):
-                    yield Label(tr("模型选择 (Checkpoint / Text Encoder / VAE)"), classes="sec-label")
+                    yield Label(tr("模型选择 (Checkpoint / 附加模块)"), classes="sec-label")
                     with Horizontal(classes="model-row"):
                         with Vertical(classes="model-cell"):
                             yield Label(tr("主模型"), classes="param-label")
                             yield Select([("", tr("加载中..."))], id="checkpoint", allow_blank=False)
                         with Vertical(classes="model-cell"):
-                            yield Label("Text Encoder", classes="param-label")
-                            yield Select([("", tr("不使用 / 默认"))], id="text-encoder", allow_blank=False)
-                        with Vertical(classes="model-cell"):
-                            yield Label("VAE", classes="param-label")
-                            yield Select([("", tr("自动 / 无"))], id="vae", allow_blank=False)
-                    with Horizontal(classes="model-row"):
-                        with Vertical(classes="model-cell"):
-                            yield Label(tr("CLIP skip (跳过末层)"), classes="param-label")
+                            yield Label(tr("附加模块 (TE/VAE, 可多选)"), classes="param-label")
+                            yield SelectionList[str](id="modules-list")
+                        with Vertical(classes="model-cell model-cell-narrow"):
+                            yield Label(tr("CLIP skip"), classes="param-label")
                             yield Input("2", id="clip-skip", type="integer")
 
                     yield Label(tr("正向提示词 (Prompt)"), classes="sec-label")
@@ -481,6 +496,12 @@ class T2IPane(Vertical):
                         with Vertical(id="lora-container"):
                             pass
                 yield Static("", id="lora-summary")
+
+                # ── Never OOM Integrated 插件 ──
+                with Collapsible(title=tr("Never OOM Integrated"), collapsed=True, id="sect-neveroom"):
+                    with Vertical(classes="contents-pad"):
+                        yield Checkbox(tr("Enabled for UNet (always offload)"), id="neveroom-unet")
+                        yield Checkbox(tr("Enabled for VAE (always tiled)"), id="neveroom-vae")
 
                 # ── ADetailer 插件 ──
                 with Collapsible(title=tr("ADetailer 局部修复 (插件)"), collapsed=False, id="sect-adetailer"):
@@ -596,9 +617,15 @@ class T2IPane(Vertical):
                     client.get_json("/sdapi/v1/loras", []),
                     client.get_json("/sdapi/v1/samplers", []),
                     client.get_json("/sdapi/v1/schedulers", []),
-                    client.get_json("/adetailer/v1/ad_model", {}),
+                    client.get_json("/adetailer/v1/ad_model", []),
                     client.get_json("/sdapi/v1/upscalers", []),
                 )
+                # 尝试获取 ADetailer 模型列表 (兼容不同 API 路径)
+                if not ad:
+                    try:
+                        ad = await client.get_json("/adetailer/v1/models", [])
+                    except Exception:
+                        pass
 
             self._checkpoints = models or []
             self._loras = loras or []
@@ -607,8 +634,12 @@ class T2IPane(Vertical):
                 self._samplers = [s.get("name") for s in samplers if s.get("name")]
             if schedulers:
                 self._schedulers = [s.get("name") for s in schedulers if s.get("name")]
-            ad_models = ad.get("ad_model", []) if isinstance(ad, dict) else []
-            self._ad_models = [m for m in ad_models if isinstance(m, str) and m]
+            # ADetailer 模型列表: 兼容 dict 和 list 两种返回格式
+            if isinstance(ad, dict):
+                ad_models = ad.get("ad_model", [])
+            else:
+                ad_models = ad or []
+            self._ad_models = [str(m) for m in ad_models if m]
             # 放大模型: 从 API 获取实际列表, 兜底保留 "Latent"
             self._upscalers = ["Latent"]
             if upscalers and isinstance(upscalers, list):
@@ -683,50 +714,43 @@ class T2IPane(Vertical):
                 ckpt_select.value = ckpt_opts[0][0]
         ckpt_select.prompt = tr("主模型")
 
-        te_select = self.query_one("#text-encoder", Select)
-        te_opts = [("", tr("不使用 / 默认"))] + [
-            (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
-            for m in self._text_encoders
-        ]
-        te_select.set_options(te_opts)
-        te_default = self._module_basename(opts.get("forge_additional_modules", []), "text_encoder")
-        try:
-            te_select.value = te_default
-        except Exception:
-            te_select.value = ""
-        te_select.prompt = "Text Encoder"
-
-        vae_select = self.query_one("#vae", Select)
-        vae_opts = [("", tr("自动 / 无"))] + [
-            (os.path.basename(str(m.get("filename", ""))), m.get("model_name", "?"))
+        # 填充附加模块多选列表 (Text Encoder + VAE 合并)
+        modules_list = self.query_one("#modules-list", SelectionList)
+        module_options: list[tuple[str, str, bool]] = []
+        # 当前已启用的附加模块
+        current_modules = opts.get("forge_additional_modules", [])
+        if not isinstance(current_modules, list):
+            current_modules = []
+        current_basenames = {os.path.basename(str(p)) for p in current_modules}
+        # 如果没有已启用的 VAE，则默认选中 Auto
+        has_vae_selected = any(
+            os.path.basename(str(m.get("filename", ""))) in current_basenames
             for m in self._vaes
-        ]
-        vae_select.set_options(vae_opts)
-        vae_default = self._module_basename(opts.get("forge_additional_modules", []), "vae")
-        try:
-            vae_select.value = vae_default
-        except Exception:
-            vae_select.value = ""
-        vae_select.prompt = "VAE"
+        )
+
+        # VAE Auto 选项固定在顶部 (选中表示不指定 VAE, 使用模型自带)
+        module_options.append((f"VAE: {tr('自动 / 无')}", "__vae_auto__", not has_vae_selected))
+
+        for m in self._text_encoders:
+            basename = os.path.basename(str(m.get("filename", "")))
+            display = f"TE: {m.get('model_name', '?')} ({basename})"
+            module_options.append((display, basename, basename in current_basenames))
+        for m in self._vaes:
+            basename = os.path.basename(str(m.get("filename", "")))
+            display = f"VAE: {m.get('model_name', '?')} ({basename})"
+            module_options.append((display, basename, basename in current_basenames))
+
+        modules_list.clear_options()
+        if len(module_options) > 1:
+            modules_list.add_options(module_options)
+        else:
+            modules_list.add_options([(tr("无可用附加模块"), "", False)])
 
         clip_skip = opts.get("CLIP_stop_at_last_layers", 2)
         try:
             self.query_one("#clip-skip", Input).value = str(int(float(clip_skip)))
         except (ValueError, TypeError):
             self.query_one("#clip-skip", Input).value = "2"
-
-    @staticmethod
-    def _module_basename(modules: Any, kind: str) -> str:
-        if not isinstance(modules, list):
-            return ""
-        for p in modules:
-            p_str = str(p)
-            low = p_str.lower()
-            if kind == "text_encoder" and ("text_encoder" in low):
-                return os.path.basename(p_str)
-            if kind == "vae" and ("\\vae\\" in low or "/vae/" in low):
-                return os.path.basename(p_str)
-        return ""
 
     def _apply_model_defaults(self) -> None:
         d = self._defaults
@@ -996,8 +1020,19 @@ class T2IPane(Vertical):
         set_select("#scheduler", "scheduler", fallback_first=True)
         # 模型类: 保存的值不存在时回退到第一个可用项
         set_select("#checkpoint", "checkpoint", fallback_first=True)
-        set_select("#text-encoder", "text_encoder", fallback_first=True)
-        set_select("#vae", "vae", fallback_first=True)
+        # 恢复附加模块多选
+        try:
+            modules_list = self.query_one("#modules-list", SelectionList)
+            saved_modules = cfg.get("additional_modules", [])
+            if isinstance(saved_modules, list):
+                modules_list.deselect_all()
+                for value in saved_modules:
+                    try:
+                        modules_list.select(value)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         set_select("#hr-upscaler", "hr_upscaler")
 
         try:
@@ -1081,8 +1116,7 @@ class T2IPane(Vertical):
             "sampler": sv("#sampler"),
             "scheduler": sv("#scheduler"),
             "checkpoint": sv("#checkpoint"),
-            "text_encoder": sv("#text-encoder"),
-            "vae": sv("#vae"),
+            "additional_modules": list(self.query_one("#modules-list", SelectionList).selected),
             "clip_skip": v("#clip-skip"),
             "enable_hr": bool(self.query_one("#enable-hr", Checkbox).value),
             "hr_scale": v("#hr-scale"),
@@ -1261,8 +1295,17 @@ class T2IPane(Vertical):
                 return kw
         return self._preset
 
-    def _ad_arg(self, model: str) -> dict[str, Any]:
-        return {"ad_model": model, **AD_DEFAULTS}
+    def _ad_arg(self, model: str) -> list[Any]:
+        """ADetailer 参数列表 (按 SD WebUI API 要求的顺序)."""
+        return [
+            model,                          # ad_model
+            AD_DEFAULTS["ad_confidence"],    # ad_confidence
+            AD_DEFAULTS["ad_steps"],         # ad_steps
+            AD_DEFAULTS["ad_cfg_scale"],     # ad_cfg_scale
+            AD_DEFAULTS["ad_denoising_strength"],  # ad_denoising_strength
+            AD_DEFAULTS["ad_inpaint_only_masked"], # ad_inpaint_only_masked
+            AD_DEFAULTS["ad_inpaint_only_masked_padding"],  # ad_inpaint_only_masked_padding
+        ]
 
     def _build_payload(self) -> dict[str, Any] | None:
         try:
@@ -1281,8 +1324,6 @@ class T2IPane(Vertical):
             scheduler = self._select_str("#scheduler", "beta")
             clip_skip = int(float(self.query_one("#clip-skip", Input).value))
             ckpt = self._select_str("#checkpoint")
-            te = self._select_str("#text-encoder")
-            vae = self._select_str("#vae")
             hr_enabled = self.query_one("#enable-hr", Checkbox).value
             hr_scale = float(self.query_one("#hr-scale", Input).value) if hr_enabled else 2.0
             hr_upscaler = self._select_str("#hr-upscaler", "Latent")
@@ -1297,15 +1338,19 @@ class T2IPane(Vertical):
             full_prompt += f" <lora:{lora_name}:{lora_weight}>"
 
         preset = self._detect_preset(ckpt) if ckpt else self._preset
-        BUILTIN_TE_PRESETS = {"sd", "xl"}
+        # 从多选列表收集附加模块 (跳过 __vae_auto__ 等特殊标记)
         additional_modules: list[str] = []
-        if preset not in BUILTIN_TE_PRESETS:
-            te_path = self._basename_to_path(self._text_encoders, te)
-            if te_path:
-                additional_modules.append(te_path)
-        vae_path = self._basename_to_path(self._vaes, vae)
-        if vae_path:
-            additional_modules.append(vae_path)
+        try:
+            modules_list = self.query_one("#modules-list", SelectionList)
+            selected_basenames = modules_list.selected
+            for basename in selected_basenames:
+                if basename.startswith("__"):
+                    continue
+                path = self._basename_to_path(self._text_encoders + self._vaes, basename)
+                if path:
+                    additional_modules.append(path)
+        except Exception:
+            pass
 
         override_settings: dict[str, Any] = {"CLIP_stop_at_last_layers": clip_skip}
         if ckpt:
@@ -1337,7 +1382,22 @@ class T2IPane(Vertical):
             "override_settings_restore_afterwards": True,
         }
 
-        ad_args: list[dict[str, Any]] = []
+        # Never OOM Integrated
+        alwayson_scripts: dict[str, Any] = {}
+        try:
+            neveroom_unet = self.query_one("#neveroom-unet", Checkbox).value
+            neveroom_vae = self.query_one("#neveroom-vae", Checkbox).value
+            if neveroom_unet or neveroom_vae:
+                neveroom_cfg: dict[str, Any] = {}
+                if neveroom_unet:
+                    neveroom_cfg["enabled_unet"] = True
+                if neveroom_vae:
+                    neveroom_cfg["enabled_vae"] = True
+                alwayson_scripts["Never OOM Integrated"] = neveroom_cfg
+        except Exception:
+            pass
+
+        ad_args: list[list[Any]] = []
         try:
             face_en = self.query_one("#ad-face-enable", Checkbox).value
             hand_en = self.query_one("#ad-hand-enable", Checkbox).value
@@ -1350,7 +1410,10 @@ class T2IPane(Vertical):
         except Exception:
             pass
         if ad_args:
-            payload["alwayson_scripts"] = {"ADetailer": {"args": ad_args}}
+            alwayson_scripts["ADetailer"] = {"args": ad_args}
+
+        if alwayson_scripts:
+            payload["alwayson_scripts"] = alwayson_scripts
 
         self.output_log.write(f"[dim]{tr('提示词')}: {full_prompt[:100]}{'...' if len(full_prompt) > 100 else ''}[/]")
         self.output_log.write(
@@ -1359,7 +1422,7 @@ class T2IPane(Vertical):
         )
         self.output_log.write(f"[dim]{tr('采样器')}={sampler} Schedule={scheduler} {tr('预设')}={preset}[/]")
         if ckpt:
-            self.output_log.write(f"[dim]{tr('模型')}: {ckpt}  TE: {te or '默认'}  VAE: {vae or '自动'}[/]")
+            self.output_log.write(f"[dim]{tr('模型')}: {ckpt}[/]")
         if additional_modules:
             self.output_log.write(f"[dim]{tr('附加模块')}: {', '.join(os.path.basename(p) for p in additional_modules)}[/]")
         if selected_loras:
@@ -1368,7 +1431,7 @@ class T2IPane(Vertical):
             self.output_log.write(f"[dim]HR Fix: {hr_scale}x {hr_upscaler} denoise={denoising}[/]")
         if ad_args:
             self.output_log.write(
-                f"[dim]ADetailer: {', '.join(a['ad_model'] for a in ad_args)} "
+                f"[dim]ADetailer: {', '.join(str(a[0]) for a in ad_args)} "
                 f"(steps={AD_DEFAULTS['ad_steps']}, cfg={AD_DEFAULTS['ad_cfg_scale']}, "
                 f"denoise={AD_DEFAULTS['ad_denoising_strength']})[/]"
             )
